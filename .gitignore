@@ -1,0 +1,4 @@
+target/
+installer/Plugins/
+installer/*.exe
+dist/

@@ -1,0 +1,38 @@
+[
+ {
+  "version": "3.1.0",
+  "date": "2026-12-22",
+  "notes": [
+   "Groundloop now updates itself. It tells you when a new version is out, shows what changed and installs it with one click",
+   "Settings has an Updates page with every version's changes. You can turn automatic checks off",
+   "Your custom app icon stays on your shortcuts after an update",
+   "The source code is public, and every download is built and checked on GitHub"
+  ]
+ },
+ {
+  "version": "3.0.1",
+  "date": "2026-12-22",
+  "notes": [
+   "Hold a sound's name in the Beat view and drag it to reorder the list",
+   "New sounds no longer reuse a color that's already taken"
+  ]
+ },
+ {
+  "version": "3.0.0",
+  "date": "2026-12-22",
+  "notes": [
+   "New name and logo. Voltage Studio is now Groundloop",
+   "Dark, Light and Tinted modes, 18 themes, your own colors, wallpaper, app icons and layout styles",
+   "24 sound colors plus your own",
+   "46 real instruments, 4 drum kits, plucked strings and voices",
+   "10 new effects, plus Surge XT, Dexed and Airwindows included"
+  ]
+ },
+ {
+  "version": "2.0.0",
+  "date": "2026-12-22",
+  "notes": [
+   "The first Windows version: beat grid, piano roll, song, mixer, synth, sampler, VST3 plugins, recording and export"
+  ]
+ }
+]

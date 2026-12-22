@@ -1,0 +1,124 @@
+# Builds Groundloop from this source, scans and tests it on Windows, signs it once SignPath is set up,
+# and publishes a GitHub release. Runs for a tag like v3.1.0, or by hand (which builds without releasing).
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      signed: ${{ steps.signing.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: |
+          v="$(grep -oPm1 '^version = "\K[^"]+' Cargo.toml)"
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "The tag is $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+          grep -q "\"FileVersion\", \"$v\"" assets/app.rc || { echo "assets/app.rc isn't $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 nsis libasound2-dev pkg-config
+          rustup toolchain install 1.97.0 --profile minimal --target x86_64-pc-windows-gnu && rustup default 1.97.0
+      - name: Tests
+        run: cargo test --locked --profile fast
+      - name: App
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-gnu
+          mkdir -p out && cp target/x86_64-pc-windows-gnu/release/groundloop.exe out/Groundloop.exe
+      - name: Included plugins
+        run: tools/plugins.sh
+      - name: Is signing set up?
+        id: signing
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: echo "ready=$([ -n "$TOKEN" ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - name: Upload the app for signing
+        id: app
+        if: steps.signing.outputs.ready == 'yes'
+        uses: actions/upload-artifact@v4
+        with: { name: unsigned-app, path: out/Groundloop.exe }
+      - name: Sign the app (approve it in SignPath)
+        if: steps.signing.outputs.ready == 'yes'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: groundloop
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-app
+      - name: Installer
+        run: |
+          if [ -f signed-app/Groundloop.exe ]; then cp signed-app/Groundloop.exe installer/; else cp out/Groundloop.exe installer/; fi
+          cd installer && LC_ALL=C.UTF-8 makensis -V2 -DVERSION="${{ steps.v.outputs.version }}" setup.nsi && mkdir -p ../dist && mv Groundloop-Setup-*.exe ../dist/
+      - name: Upload the installer
+        id: setup
+        uses: actions/upload-artifact@v4
+        with: { name: installer, path: dist/*.exe }
+      - name: Sign the installer (approve it in SignPath)
+        if: steps.signing.outputs.ready == 'yes'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: groundloop
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - name: Upload the signed installer
+        if: steps.signing.outputs.ready == 'yes'
+        uses: actions/upload-artifact@v4
+        with: { name: installer, path: signed/*.exe, overwrite: true }
+
+  windows:
+    needs: build
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: installer, path: dl }
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: ./tools/defender.ps1 -Path (Resolve-Path dl)
+      - name: Install, scan the plugins, update and uninstall
+        shell: pwsh
+        run: ./tools/windows-test.ps1 -Setup (Get-Item dl/*.exe).FullName -Version "${{ needs.build.outputs.version }}"
+
+  release:
+    needs: [build, windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # create the release
+      id-token: write      # prove where the file was built
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: installer, path: rel }
+      - uses: actions/attest-build-provenance@v2
+        with: { subject-path: rel/*.exe }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/feed.py rel "$GITHUB_REF_NAME" "${{ needs.build.outputs.signed }}"
+          gh release create "$GITHUB_REF_NAME" rel/*.exe rel/latest.json rel/SHA256SUMS.txt --title "Groundloop ${GITHUB_REF_NAME#v}" --notes-file notes.md --latest
