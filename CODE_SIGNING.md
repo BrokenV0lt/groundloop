@@ -2,7 +2,7 @@
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-**Status:** applying. Until it's approved, downloads aren't signed and Windows may show a warning.
+**Status:** not active yet. We plan to apply after the first public release. Until it's approved, downloads aren't signed and Windows may show a warning.
 
 ## What gets signed
 Only these files, built by this repository's release workflow (`.github/workflows/release.yml`) from the tagged source:
