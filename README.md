@@ -33,7 +33,7 @@ cd installer && LC_ALL=C.UTF-8 makensis -DVERSION=X.Y.Z setup.nsi
 
 ## Release a version
 1. Change the version in `Cargo.toml` and `assets/app.rc`, and add its notes at the top of `history.json`.
-2. Push a tag like `v3.2.0`. GitHub builds, scans, tests and publishes it, and installed copies offer the update.
+2. On GitHub, open Actions, release, Run workflow, tick Publish and run it. GitHub builds, scans, tests and publishes the version, and installed copies offer the update.
 
 ## Licenses
 Groundloop is under the [MIT License](LICENSE). The included plugins are separate programs under the GNU GPL version 3; see [where to get their source](installer/Where%20to%20get%20the%20source.txt). Real instruments come from Fluid R3 GM by Frank Wen (MIT). Fonts are Inter and Chakra Petch (SIL OFL 1.1). All notices are in [installer/Licenses.txt](installer/Licenses.txt).
