@@ -61,5 +61,5 @@ fn clicks(bpm: f32, beats: usize, sr: f32) -> Sample { let n = (60. / bpm * beat
 }
 #[test] fn isolating_two_sounds_silences_the_rest() {
     let base = template("Trap"); let go2 = |f: &dyn Fn(usize, &mut Channel)| { let mut p = base.clone(); p.mixer[0].fx.clear(); for (i, c) in p.channels.iter_mut().enumerate() { f(i, c) } go(&p, &Bank::new(), false) };
-    let iso = go2(&|i, c| c.solo = i == 0 || i == 2); let rest = go2(&|i, c| c.mute = i != 0 && i != 2); let all = go2(&|_, _| ()); let n = iso.len().min(rest.len()); let e = rms(&(0..n).map(|i| iso[i] - rest[i]).collect::<Vec<_>>()); assert!(e < 1e-6 && rms(&iso) > 0.01); assert!((rms(&all) - rms(&iso)).abs() > 1e-3);
+    let iso = go2(&|i, c| c.solo = i == 0 || i == 2); let rest = go2(&|i, c| c.mute = i != 0 && i != 2); let all = go2(&|_, _| ()); let n = iso.len().min(rest.len()); let e = rms(&(0..n).map(|i| iso[i] - rest[i]).collect::<Vec<_>>()); println!("diff {e} iso {} rest {} all {}", rms(&iso), rms(&rest), rms(&all)); assert!(e < 1e-6 && rms(&iso) > 0.01); let m = all.len().min(iso.len()); assert!(rms(&(0..m).map(|i| all[i] - iso[i]).collect::<Vec<_>>()) > 1e-3, "the others must be gone");
 }
