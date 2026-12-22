@@ -6,7 +6,12 @@
    "Choose a Projects folder in Settings, Files. Pick a cloud folder and your songs are on every computer you use",
    "My songs in the project menu lists every song in that folder",
    "Groundloop warns you if a song is still open on another computer, offers newer versions, and never saves over the other computer's changes without asking",
-   "Plugin knobs can move during the song. Press Automate a knob, or move one in the plugin's window and pick it"
+   "Plugin knobs can move during the song. Press Automate a knob, or move one in the plugin's window and pick it",
+   "Jam: a new view beside Song. Fill a grid with patterns and loops, click to start and stop them in time, launch whole rows, and record what you do straight into the song",
+   "Record your voice more easily: choose Input 1, Input 2 or stereo, test the level in Settings, Recording, and hear yourself through your effects. A microphone in one socket now records at full volume",
+   "Sing over a loop and every repeat is kept. Drag across the best parts with the new Takes tool",
+   "Audio interfaces such as Focusrite can use their own ASIO driver for less delay. Pick it in Settings, Audio",
+   "Effect chains: ready-made sets for vocals, drums and more, and you can save your own"
   ]
  },
  {

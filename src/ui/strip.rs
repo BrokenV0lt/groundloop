@@ -1,9 +1,9 @@
 //! The strip under the top bar: workspaces, editing tools, switches and a line of help for whatever is under the pointer.
 use super::*;
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum Edit { Draw, Paint, Erase, Mute, Slip, Slice, Select }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum Edit { Draw, Paint, Erase, Mute, Slip, Slice, Select, Takes }
 impl Edit {
-    pub const ALL: [(Edit, &'static str, &'static str); 7] = [(Edit::Draw, "Draw", "P"), (Edit::Paint, "Paint", "B"), (Edit::Erase, "Erase", "D"), (Edit::Mute, "Mute", "T"), (Edit::Slip, "Slip", "S"), (Edit::Slice, "Slice", "C"), (Edit::Select, "Select", "E")];
-    pub fn help(self, clip: bool) -> &'static str { match (self, clip) { (Edit::Draw, true) => "Drag to move, drag the right edge to resize, Shift+drag to copy, right-click to delete.", (Edit::Draw, false) => "Click to place the clip chosen in the picker.", (Edit::Paint, _) => "Drag to fill with copies of the chosen clip.", (Edit::Erase, _) => "Click or drag over anything to delete it.", (Edit::Mute, _) => "Click a clip to silence it, click again to bring it back.", (Edit::Slip, _) => "Drag a clip to slide what's inside it. Its place stays the same.", (Edit::Slice, _) => "Click to cut, or drag down to cut several tracks.", (Edit::Select, _) => "Drag a box around things. Then move, copy (Ctrl+C), repeat (Ctrl+B) or delete them." } }
+    pub const ALL: [(Edit, &'static str, &'static str); 8] = [(Edit::Draw, "Draw", "P"), (Edit::Paint, "Paint", "B"), (Edit::Erase, "Erase", "D"), (Edit::Mute, "Mute", "T"), (Edit::Slip, "Slip", "S"), (Edit::Slice, "Slice", "C"), (Edit::Select, "Select", "E"), (Edit::Takes, "Takes", "K")];
+    pub fn help(self, clip: bool) -> &'static str { match (self, clip) { (Edit::Draw, true) => "Drag to move, drag the right edge to resize, Shift+drag to copy, right-click to delete.", (Edit::Draw, false) => "Click to place the clip chosen in the picker.", (Edit::Paint, _) => "Drag to fill with copies of the chosen clip.", (Edit::Takes, _) => "Drag across the best part of a take. The other takes go quiet there.", (Edit::Erase, _) => "Click or drag over anything to delete it.", (Edit::Mute, _) => "Click a clip to silence it, click again to bring it back.", (Edit::Slip, _) => "Drag a clip to slide what's inside it. Its place stays the same.", (Edit::Slice, _) => "Click to cut, or drag down to cut several tracks.", (Edit::Select, _) => "Drag a box around things. Then move, copy (Ctrl+C), repeat (Ctrl+B) or delete them." } }
 }
 pub const SPACES: [(&str, &str); 4] = [("Studio", "Song on top, two panels below"), ("Write", "A big panel for the piano roll or beat"), ("Mix", "The mixer across the whole window"), ("Arrange", "The song across the whole window")];
 fn icon(p: &Painter, c: Pos2, e: Edit, k: Color32) {
@@ -15,6 +15,7 @@ fn icon(p: &Painter, c: Pos2, e: Edit, k: Color32) {
         Edit::Mute => { p.add(Shape::convex_polygon(vec![v(-7., -2.5), v(-3.5, -2.5), v(0., -6.), v(0., 6.), v(-3.5, 2.5), v(-7., 2.5)], k, Stroke::NONE)); l(v(2.5, -3.), v(7., 3.)); l(v(7., -3.), v(2.5, 3.)); }
         Edit::Slip => { p.rect_stroke(Rect::from_center_size(c, vec2(15., 11.)), 2, s, StrokeKind::Middle); l(v(-3.5, 0.), v(3.5, 0.)); l(v(-3.5, 0.), v(-1.5, -2.)); l(v(-3.5, 0.), v(-1.5, 2.)); l(v(3.5, 0.), v(1.5, -2.)); l(v(3.5, 0.), v(1.5, 2.)); }
         Edit::Slice => { p.circle_stroke(v(-4., 4.5), 2.3, s); p.circle_stroke(v(4., 4.5), 2.3, s); l(v(-2.7, 2.6), v(4., -6.5)); l(v(2.7, 2.6), v(-4., -6.5)); }
+        Edit::Takes => for (i, (a, b)) in [(-7., -1.), (0., 7.), (-7., -3.)].iter().enumerate() { let y = i as f32 * 4.5 - 4.5; l(v(-7., y), v(7., y)); p.line_segment([v(*a, y), v(*b, y)], Stroke::new(3.6, k)); },
         Edit::Select => { let q = Rect::from_center_size(c, vec2(14., 12.)); p.extend(Shape::dashed_line(&[q.left_top(), q.right_top(), q.right_bottom(), q.left_bottom(), q.left_top()], s, 3., 2.5)); }
     }
 }
@@ -52,5 +53,5 @@ impl App {
     }
     fn idle_hint(&self) -> String { if self.p.channels.is_empty() { "Double-click a sound on the left to add it, then click steps to make a beat.".into() } else { String::new() } }
     /// The switches in the strip.
-    pub fn flip(&mut self, i: usize) { match i { 0 => { self.s.metro = !self.s.metro; let m = self.s.metro; self.a.send(Cmd::Metro(m)) } 1 => { self.s.typing = !self.s.typing; if !self.s.typing { for (_, (id, n)) in std::mem::take(&mut self.keys) { self.a.send(Cmd::Off(id, n)) } } let m = if self.s.typing { "Letter keys play notes" } else { "Letter keys pick tools: P, B, D, T, S, C and E" }; self.say(m) } _ => self.s.lay.picker = !self.s.lay.picker } self.s.save() }
+    pub fn flip(&mut self, i: usize) { match i { 0 => { self.s.metro = !self.s.metro; let m = self.s.metro; self.a.send(Cmd::Metro(m)) } 1 => { self.s.typing = !self.s.typing; if !self.s.typing { for (_, (id, n)) in std::mem::take(&mut self.keys) { self.a.send(Cmd::Off(id, n)) } } let m = if self.s.typing { "Letter keys play notes" } else { "Letter keys pick tools: P, B, D, T, S, C, E and K" }; self.say(m) } _ => self.s.lay.picker = !self.s.lay.picker } self.s.save() }
 }

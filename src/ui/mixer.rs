@@ -22,7 +22,7 @@ impl App {
     }
     fn fx_panel(&mut self, ui: &mut Ui, r: Rect) {
         let i = self.ins.min(INSERTS - 1); let t = th(); let name = self.p.mixer[i].name.clone(); let p = ui.painter().clone(); fit(&p, r.min + vec2(2., 12.), r.width() - 120., &if r.width() < 300. { name.clone() } else { format!("{name} effects") }, fd(18.), INK());
-        Popup::menu(&btn(ui, Rect::from_min_size(pos2(r.right() - 104., r.top() - 3.), vec2(104., 32.)), "addfx", "Add effect", false)).show(|ui| { ui.set_min_width(180.); ScrollArea::vertical().max_height(440.).show(ui, |ui| { for k in FX_ALL { if ui.button(k.name()).clicked() { let f = self.p.new_fx(k); self.fx_sel = Some(f.id); self.p.mixer[i].fx.push(f); self.touch() } } let l: Vec<(usize, String)> = self.s.plugins.iter().enumerate().filter(|x| !x.1.synth).map(|x| (x.0, x.1.name.clone())).collect(); ui.separator(); if l.is_empty() { if ui.button("Look for VST3 plugins").clicked() { self.scan() } } for (k, n) in l { if ui.button(n).clicked() { self.add_plugin(k, true) } } }) });
+        Popup::menu(&btn(ui, Rect::from_min_size(pos2(r.right() - 104., r.top() - 3.), vec2(104., 32.)), "addfx", "Add effect", false)).show(|ui| { ui.set_min_width(180.); ScrollArea::vertical().max_height(440.).show(ui, |ui| { self.chain_menu(ui, i); ui.separator(); for k in FX_ALL { if ui.button(k.name()).clicked() { let f = self.p.new_fx(k); self.fx_sel = Some(f.id); self.p.mixer[i].fx.push(f); self.touch() } } let l: Vec<(usize, String)> = self.s.plugins.iter().enumerate().filter(|x| !x.1.synth).map(|x| (x.0, x.1.name.clone())).collect(); ui.separator(); if l.is_empty() { if ui.button("Look for VST3 plugins").clicked() { self.scan() } } for (k, n) in l { if ui.button(n).clicked() { self.add_plugin(k, true) } } }) });
         let r = if i > 0 { self.sends(ui, r, i) } else { r }; let b = Rect::from_min_max(pos2(r.left(), r.top() + 38.), r.max); let da = ui.interact(b, Id2::new("fxdrop"), Sense::hover()); if let Some(d) = da.dnd_release_payload::<Drag>() { self.dropped(&d, true) }
         let fx = self.p.mixer[i].fx.clone(); if fx.is_empty() { text(&p, pos2(b.center().x, b.top() + 40.), Align2::CENTER_CENTER, "No effects on this track yet.", f(13.), DIM()); return } let sel = self.fx_sel.filter(|s| fx.iter().any(|f| f.id == *s)).unwrap_or(fx[0].id);
         let per = ((b.width() - 12.) / 62.).floor().clamp(3., 5.) as usize; let hof = |f: &Fx| if f.id != sel { 42. } else { let n = f.kind.specs().len() + 1; let rows = n.div_ceil(per); 48. + if f.kind == FxKind::Eq { 104. } else { 0. } + if f.kind == FxKind::Plugin { 112. } else { rows as f32 * 66. } }; let total: f32 = fx.iter().map(|f| hof(f) + 6.).sum(); if ui.rect_contains_pointer(b) && !ui.input(|i| i.modifiers.ctrl) { self.scroll_fx -= ui.input(|i| i.smooth_scroll_delta().y) } self.scroll_fx = self.scroll_fx.clamp(0., (total - b.height()).max(0.));
@@ -64,3 +64,11 @@ impl App {
     }
 }
 fn f_(s: f32) -> FontId { f(s) }
+impl App {
+    /// Whole sets of effects, ready-made or saved earlier.
+    fn chain_menu(&mut self, ui: &mut Ui, i: usize) {
+        ui.menu_button("Chains", |ui| { ui.set_min_width(210.); let mut add: Option<Vec<Fx>> = None; for voice in [true, false] { ui.label(RichText::new(if voice { "For voices" } else { "For everything else" }).color(DIM())); for c in crate::chains::READY.iter().filter(|c| c.voice == voice) { if ui.button(c.name).on_hover_text(c.tip).clicked() { add = Some(c.build(&mut self.p)) } } }
+            let mine = crate::chains::mine(); if !mine.is_empty() { ui.separator(); ui.label(RichText::new("Yours").color(DIM())); for n in mine { let re = ui.button(&n).on_hover_text("Right-click to delete it"); if re.clicked() { match crate::chains::load(&n, &mut self.p) { Ok(f) => add = Some(f), Err(e) => self.say(e) } } if re.secondary_clicked() { crate::chains::delete(&n); self.say(format!("{n} deleted")) } } }
+            ui.separator(); if ui.add_enabled(!self.p.mixer[i].fx.is_empty(), Button::new("Save these effects…")).clicked() { self.rename(Name::Chain) } if let Some(f) = add { self.fx_sel = f.first().map(|f| f.id); self.p.mixer[i].fx.extend(f); self.touch(); ui.close() } });
+    }
+}

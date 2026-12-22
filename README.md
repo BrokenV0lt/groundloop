@@ -10,8 +10,9 @@ A music studio for Windows 10 and 11, written in Rust. Free and open source.
 - Beat grid with step levels, piano roll with slides, a 64-track song view and a 32-track mixer with sends
 - Loops that follow the tempo without changing pitch
 - 140 built-in sounds, including 46 real instruments and 4 drum kits
+- Jam: launch patterns and loops live in time, and record the performance into the song
 - 20 effects, a synth, a sampler and VST3 plugins, with Surge XT, Dexed and Airwindows included
-- Records microphones and MIDI keyboards; exports MP3, WAV, separate tracks and MIDI
+- Records microphones, audio interfaces (Windows audio or ASIO) and MIDI keyboards, with several takes to pick from; exports MP3, WAV, separate tracks and MIDI
 - Themes, your own colors, wallpaper and app icons
 
 ## Is the download safe?
@@ -39,4 +40,4 @@ cd installer && LC_ALL=C.UTF-8 makensis -DVERSION=X.Y.Z setup.nsi
 ## Licenses
 Groundloop is under the [MIT License](LICENSE). The included plugins are separate programs under the GNU GPL version 3; see [where to get their source](installer/Where%20to%20get%20the%20source.txt). Real instruments come from Fluid R3 GM by Frank Wen (MIT). MP3s are made with LAME (LGPL) and loops are fitted with Signalsmith Stretch (MIT). Fonts are Inter and Chakra Petch (SIL OFL 1.1). All notices are in [installer/Licenses.txt](installer/Licenses.txt).
 
-VST is a trademark of Steinberg Media Technologies GmbH.
+VST and ASIO are trademarks of Steinberg Media Technologies GmbH.

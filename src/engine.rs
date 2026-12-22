@@ -4,9 +4,12 @@ use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, A
 
 pub const SCOPE: usize = 1024;
 /// Numbers the interface reads while audio runs.
-pub struct Shared { pub pos: AtomicU64, pub playing: AtomicBool, pub peaks: [[AtomicU32; 2]; INSERTS], pub cpu: AtomicU32, pub scope: [AtomicU32; SCOPE], pub sc: AtomicU32, pub voices: AtomicU32, pub in_peak: AtomicU32, pub count: AtomicU32, pub live: AtomicU64, pub late: AtomicU32, pub rec_at: AtomicU64, pub seen: AtomicBool }
+pub struct Shared { pub pos: AtomicU64, pub playing: AtomicBool, pub peaks: [[AtomicU32; 2]; INSERTS], pub cpu: AtomicU32, pub scope: [AtomicU32; SCOPE], pub sc: AtomicU32, pub voices: AtomicU32, pub in_peak: AtomicU32, pub count: AtomicU32, pub live: AtomicU64, pub late: AtomicU32, pub rec_at: AtomicU64, pub seen: AtomicBool, /// Jam: which row each column plays, which one is next (both plus 1), and when the current one began.
+    pub jam: [AtomicU32; JAM_COLS], pub jam_at: [AtomicU64; JAM_COLS], pub in_peak2: AtomicU32, pub arm: AtomicBool, pub in_sel: AtomicU32 }
 impl Shared {
-    pub fn new() -> Arc<Self> { Arc::new(Shared { pos: AtomicU64::new(0), playing: AtomicBool::new(false), peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]), cpu: AtomicU32::new(0), scope: std::array::from_fn(|_| AtomicU32::new(0)), sc: AtomicU32::new(0), voices: AtomicU32::new(0), in_peak: AtomicU32::new(0), count: AtomicU32::new(0), live: AtomicU64::new(0), late: AtomicU32::new(0), rec_at: AtomicU64::new(f64::NAN.to_bits()), seen: AtomicBool::new(false) }) }
+    pub fn new() -> Arc<Self> { Arc::new(Shared { pos: AtomicU64::new(0), playing: AtomicBool::new(false), peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]), cpu: AtomicU32::new(0), scope: std::array::from_fn(|_| AtomicU32::new(0)), sc: AtomicU32::new(0), voices: AtomicU32::new(0), in_peak: AtomicU32::new(0), count: AtomicU32::new(0), live: AtomicU64::new(0), late: AtomicU32::new(0), rec_at: AtomicU64::new(f64::NAN.to_bits()), seen: AtomicBool::new(false), jam: std::array::from_fn(|_| AtomicU32::new(0)), jam_at: std::array::from_fn(|_| AtomicU64::new(0)), in_peak2: AtomicU32::new(0), arm: AtomicBool::new(false), in_sel: AtomicU32::new(0) }) }
+    /// What a Jam column is doing: the row playing, the row coming up (or None in it to stop), and the start of the current one.
+    pub fn jam(&self, c: usize) -> (Option<usize>, Option<Option<usize>>, f64) { let v = self.jam[c].load(Relaxed); let (a, b) = ((v & 255) as usize, (v >> 8 & 255) as usize); (a.checked_sub(1), match b { 0 => None, 255 => Some(None), b => Some(Some(b - 1)) }, f64::from_bits(self.jam_at[c].load(Relaxed))) }
     pub fn pos(&self) -> f64 { f64::from_bits(self.pos.load(Relaxed)) }
     pub fn peak(&self, i: usize, s: usize) -> f32 { f32::from_bits(self.peaks[i][s].load(Relaxed)) }
 }
@@ -34,11 +37,15 @@ impl Pdc { pub fn new(p: &Plan) -> Box<Self> { let v = |x: &Vec<usize>| x.iter()
 
 pub enum Cmd {
     Project(Arc<Project>), Sample(Id, Arc<Sample>), Fx(Box<FxRt>), Plug(Id, Rt), Play(f64), Stop, Song(bool), On(Id, u8, f32), Off(Id, u8), Hit(Id, u8, f32),
-    Preview(Box<Channel>, Option<Arc<Sample>>), StopPreview, Metro(bool), CountIn(u32), Limits { voices: usize, rest: bool }, Panic, DropFx(Id), DropPlug(Id), DropSample(Id), Pdc(Box<Pdc>),
+    Preview(Box<Channel>, Option<Arc<Sample>>), StopPreview, Metro(bool), CountIn(u32), Limits { voices: usize, rest: bool }, Panic, DropFx(Id), DropPlug(Id), DropSample(Id), Pdc(Box<Pdc>), /// Turns the Jam grid on or off.
+    Jam(bool), /// Starts a row in a column, or stops the column, on the next multiple of this many steps.
+    Launch(u8, Option<u8>, f32), /// Sends the live input through a mixer track, or nowhere.
+    Monitor(Option<u8>),
 }
 /// Things the audio thread is done with; freed on the interface thread.
 pub enum Trash { P(#[allow(dead_code)] Arc<Project>), F(#[allow(dead_code)] Box<FxRt>), G(#[allow(dead_code)] Rt), C(#[allow(dead_code)] Box<Channel>), S(#[allow(dead_code)] Option<Arc<Sample>>), D(#[allow(dead_code)] Box<Pdc>) }
 
+#[derive(Clone, Copy, Default)] struct Col { row: Option<u8>, at: f64, next: Option<(Option<u8>, f64)> }
 #[derive(Clone, Copy)]
 struct Ch { id: Id, p: [f32; PN], vol: f32, pan: f32, insert: u8, inst: Inst, on: bool, g: [f32; 2], last: f32, smp: usize }
 const BLANK: Ch = Ch { id: 0, p: [0.; PN], vol: 0., pan: 0., insert: 0, inst: Inst::Kick, on: false, g: [-1.; 2], last: -1., smp: usize::MAX };
@@ -48,15 +55,15 @@ pub enum Rt { Vst(Box<PluginRt>), Real(Box<crate::real::RealRt>) }
 struct Plug { id: Id, rt: Rt, ev: [PEvent; 128], n: usize, off: [(u8, i64); 128], no: usize }
 
 pub struct Engine {
-    pub sr: f32, pub proj: Arc<Project>, sh: Arc<Shared>, bank: Vec<(Id, Arc<Sample>)>, fx: Vec<Box<FxRt>>, plugs: Vec<Plug>, voices: Vec<Voice>, ch: Vec<Ch>, nch: usize, age: u64, bpm: f32,
-    pub playing: bool, pub song: bool, pub pos: f64, metro: bool, count: i64, count_len: i64, click: (f32, f32, f32), tick: (i64, f32), pdc: Option<Box<Pdc>>, max: usize, rest: bool, bl: Box<[Buf; INSERTS]>, br: Box<[Buf; INSERTS]>, g: [[f32; 2]; INSERTS], lv: [f32; INSERTS], pk: [[f32; 2]; INSERTS],
+    pub sr: f32, pub proj: Arc<Project>, pub sh: Arc<Shared>, bank: Vec<(Id, Arc<Sample>)>, fx: Vec<Box<FxRt>>, plugs: Vec<Plug>, voices: Vec<Voice>, ch: Vec<Ch>, nch: usize, age: u64, bpm: f32,
+    pub playing: bool, pub song: bool, pub pos: f64, metro: bool, count: i64, count_len: i64, click: (f32, f32, f32), tick: (i64, f32), pdc: Option<Box<Pdc>>, jam: bool, cols: [Col; JAM_COLS], mon: Option<u8>, inp: Vec<f32>, inp_n: usize, max: usize, rest: bool, bl: Box<[Buf; INSERTS]>, br: Box<[Buf; INSERTS]>, g: [[f32; 2]; INSERTS], lv: [f32; INSERTS], pk: [[f32; 2]; INSERTS],
     pv: Option<Box<Channel>>, pv_s: Option<Arc<Sample>>, pub trash: Option<rtrb::Producer<Trash>>, pub offline: bool,
 }
 fn fbits(a: &AtomicU32, v: f32) { a.store(v.to_bits(), Relaxed) }
 
 impl Engine {
     pub fn new(sr: f32, proj: Arc<Project>, sh: Arc<Shared>) -> Self {
-        let mut e = Engine { sr, proj: proj.clone(), sh, bank: Vec::with_capacity(4096), fx: Vec::with_capacity(512), plugs: Vec::with_capacity(256), voices: (0..512).map(|_| Voice::ready()).collect(), ch: vec![BLANK; MAX_CH + 1], nch: 0, age: 1, bpm: proj.bpm, playing: false, song: false, pos: 0., metro: false, count: 0, count_len: 0, click: (0., 0., 1.), tick: (-1, 1.), pdc: None, max: 256, rest: true, bl: Box::new([[0.; CHUNK]; INSERTS]), br: Box::new([[0.; CHUNK]; INSERTS]), g: [[-1.; 2]; INSERTS], lv: [0.; INSERTS], pk: [[0.; 2]; INSERTS], pv: None, pv_s: None, trash: None, offline: false };
+        let mut e = Engine { sr, proj: proj.clone(), sh, bank: Vec::with_capacity(4096), fx: Vec::with_capacity(512), plugs: Vec::with_capacity(256), voices: (0..512).map(|_| Voice::ready()).collect(), ch: vec![BLANK; MAX_CH + 1], nch: 0, age: 1, bpm: proj.bpm, playing: false, song: false, pos: 0., metro: false, count: 0, count_len: 0, click: (0., 0., 1.), tick: (-1, 1.), pdc: None, jam: false, cols: [Col::default(); JAM_COLS], mon: None, inp: vec![0.; 16384], inp_n: 0, max: 256, rest: true, bl: Box::new([[0.; CHUNK]; INSERTS]), br: Box::new([[0.; CHUNK]; INSERTS]), g: [[-1.; 2]; INSERTS], lv: [0.; INSERTS], pk: [[0.; 2]; INSERTS], pv: None, pv_s: None, trash: None, offline: false };
         e.sync(); e
     }
     fn bin(&mut self, t: Trash) { if let Some(b) = &mut self.trash { if let Err(rtrb::PushError::Full(t)) = b.push(t) { std::mem::forget(t) } } }
@@ -70,7 +77,10 @@ impl Engine {
             Cmd::DropPlug(id) => if let Some(i) = self.plugs.iter().position(|x| x.id == id) { let o = self.plugs.swap_remove(i); self.bin(Trash::G(o.rt)) },
             Cmd::DropSample(id) => if let Some(i) = self.bank.iter().position(|x| x.0 == id) { let o = self.bank.swap_remove(i); self.bin(Trash::S(Some(o.1))); self.sync() },
             Cmd::Pdc(d) => if let Some(o) = self.pdc.replace(d) { self.bin(Trash::D(o)) },
-            Cmd::Play(p) => { self.hush(); self.pos = p; self.playing = true; self.count = self.count_len }
+            Cmd::Jam(on) => { self.jam = on; self.cols = Default::default(); self.tell_jam() }
+            Cmd::Launch(c, r, q) => if let Some(c) = self.cols.get_mut(c as usize) { let q = q.max(0.) as f64; let at = if !self.playing || q <= 0. { self.pos } else { ((self.pos - 1e-6) / q).ceil().max(0.) * q }; if self.playing { c.next = Some((r, at)) } else { *c = Col { row: r, at: 0., next: None } } self.tell_jam() },
+            Cmd::Monitor(m) => self.mon = m,
+            Cmd::Play(p) => { self.hush(); let p = if self.jam { for c in &mut self.cols { if let Some((r, _)) = c.next.take() { c.row = r } c.at = 0. } self.tell_jam(); 0. } else { p }; self.pos = p; self.playing = true; self.count = self.count_len }
             Cmd::Stop => { self.playing = false; self.count = 0; self.hush() }
             Cmd::Song(s) => self.song = s,
             Cmd::On(id, p, v) => if let Some(ci) = self.ci(id) { self.note(ci, p, v, 0, None, 0.) },
@@ -87,6 +97,9 @@ impl Engine {
             Cmd::Panic => { self.playing = false; for v in &mut self.voices { v.on = false } self.hush() }
         }
     }
+    fn tell_jam(&self) { for (i, c) in self.cols.iter().enumerate() { let n = match c.next { None => 0, Some((None, _)) => 255, Some((Some(r), _)) => r as u32 + 1 }; self.sh.jam_at[i].store(c.at.to_bits(), Relaxed); self.sh.jam[i].store(c.row.map_or(0, |r| r as u32 + 1) | n << 8, Relaxed) } }
+    /// Live input for the next `process` call, interleaved stereo.
+    pub fn feed(&mut self, lr: &[f32]) { let n = lr.len().min(self.inp.len()); self.inp[..n].copy_from_slice(&lr[..n]); self.inp_n = n }
     fn hush(&mut self) { for v in &mut self.voices { if v.on { v.choke() } } for q in &mut self.plugs { for i in 0..q.no { let p = q.off[i].0; if q.n < 128 { q.ev[q.n] = PEvent { on: false, pitch: p, vel: 0., at: 0 }; q.n += 1 } } q.no = 0 } }
     fn ci(&self, id: Id) -> Option<usize> { self.ch[..self.nch].iter().position(|c| c.id == id) }
 
@@ -124,7 +137,7 @@ impl Engine {
         }
     }
 
-    pub fn length(&self) -> f64 { if self.song { self.proj.song_len() as f64 } else { self.proj.cur_pat().len as f64 } }
+    pub fn length(&self) -> f64 { if self.jam { return 1e12 } if self.song { self.proj.song_len() as f64 } else { self.proj.cur_pat().len as f64 } }
 
     /// Fills interleaved stereo output.
     pub fn process(&mut self, out: &mut [f32]) {
@@ -136,21 +149,24 @@ impl Engine {
             }
             let mut wrap_to = None;
             if run {
-                let (lo, hi) = if self.song && self.proj.loop_on && self.pos < self.proj.loop_b as f64 { (self.proj.loop_a as f64, self.proj.loop_b as f64) } else { (0., self.length()) };
+                let (lo, hi) = if self.jam { (0., 1e12) } else if self.song && self.proj.loop_on && self.pos < self.proj.loop_b as f64 { (self.proj.loop_a as f64, self.proj.loop_b as f64) } else { (0., self.length()) };
                 if self.pos >= hi { self.pos = if self.offline { self.pos } else { lo } } let left = ((hi - self.pos) * sps as f64).ceil().max(1.) as usize; if left <= n && !self.offline { n = left; wrap_to = Some(lo) }
             }
             let span = n as f64 / sps as f64; let (a, b) = (self.pos, self.pos + span);
-            self.automate(run && self.song, a);
+            self.automate(run && self.song && !self.jam, a);
             if run { self.sequence(a, b, sps) }
             for i in 0..INSERTS { self.bl[i][..n].fill(0.); self.br[i][..n].fill(0.) }
-            let ramps = self.ramps(n); self.voices_to_mix(n, &ramps); if run && self.song { self.audio_clips(a, sps, n) }
+            let ramps = self.ramps(n); self.voices_to_mix(n, &ramps); if run { if self.jam { self.jam_audio(a, b, sps, n) } else if self.song { self.audio_clips(a, sps, n) } }
             if let Some(d) = &mut self.pdc { for (i, w) in d.direct.iter_mut().enumerate() { w.run(&mut self.bl[i][..n], &mut self.br[i][..n]) } } self.plugs_to_mix(n, &ramps);
+            if let Some(t) = self.mon { let t = (t as usize).min(INSERTS - 1); for i in 0..n { let k = (done + i) * 2; if k + 1 >= self.inp_n { break } self.bl[t][i] += self.inp[k]; self.br[t][i] += self.inp[k + 1] } }
+            if run && self.jam { let mut ch = false; for c in &mut self.cols { if let Some((r, at)) = c.next { if at < b { *c = Col { row: r, at, next: None }; ch = true } } } if ch { self.tell_jam() } }
             self.mix(n, sps);
             let o = &mut out[done * 2..(done + n) * 2]; if self.tick.0 >= 0 { self.tick.0 -= n as i64; if self.tick.0 < 0 { self.click = (1., 0., self.tick.1); } } let mut click = self.click;
             for i in 0..n { let mut c = 0.; if click.0 > 1e-3 { click.1 = wrap(click.1 + 1000. * click.2 / self.sr); c = fsin(click.1) * click.0 * 0.35; click.0 *= 0.9975 } o[i * 2] = (self.bl[0][i] + c).clamp(-1., 1.); o[i * 2 + 1] = (self.br[0][i] + c).clamp(-1., 1.) }
             self.click = click; if !self.offline { let mut s = self.sh.sc.load(Relaxed) as usize; for i in (0..n).step_by(4) { fbits(&self.sh.scope[s % SCOPE], (o[i * 2] + o[i * 2 + 1]) * 0.5); s += 1 } self.sh.sc.store(s as u32, Relaxed) }
             if run { self.pos = wrap_to.unwrap_or(b) } done += n;
         }
+        self.inp_n = 0;
         if !self.offline {
             for i in 0..INSERTS { for s in 0..2 { fbits(&self.sh.peaks[i][s], self.pk[i][s]); self.pk[i][s] *= (-(total as f32) / (0.18 * self.sr)).exp() } }
             self.sh.pos.store(self.pos.to_bits(), Relaxed); self.sh.playing.store(self.playing, Relaxed); self.sh.seen.store(self.playing, Relaxed); self.sh.voices.store(self.voices.iter().filter(|v| v.on).count() as u32, Relaxed); self.sh.count.store((self.count.max(0) as f32 / (stepf(self.bpm, self.sr) * 4.)).ceil() as u32, Relaxed);
@@ -168,14 +184,15 @@ impl Engine {
     }
     /// Value of an automated mixer control right now, if a clip is driving it.
     fn auto_mix(&self, t: Target, spec: Option<&Spec>, base: f32) -> f32 {
-        if !(self.playing && self.song) { return base } let mut v = base;
+        if !(self.playing && self.song) || self.jam { return base } let mut v = base;
         for c in &self.proj.clips { if c.mute { continue } if let ClipKind::Auto(id) = c.kind { if self.pos >= c.start as f64 && self.pos < (c.start + c.len) as f64 && !self.proj.track_mute[c.track] { if let Some(a) = self.proj.autos.iter().find(|a| a.id == id && a.target == t) { let x = a.at((self.pos - c.start as f64) as f32 + c.off); v = match (t, spec) { (_, Some(s)) => s.from01(x), (Target::InsertVol(_), _) => x * 1.25, (Target::InsertPan(_), _) => x * 2. - 1., _ => x } } } } }
         v
     }
 
     fn sequence(&mut self, a: f64, b: f64, sps: f32) {
         let p = self.proj.clone();
-        if self.song { for c in &p.clips { if c.mute { continue } if let ClipKind::Pattern(id) = c.kind { let (s, e) = (c.start as f64, (c.start + c.len) as f64); if b > s && a < e && !p.track_mute[c.track] { if let Some(pt) = p.pat(id) { self.pattern(pt, s - c.off as f64, s, e, a, b, sps) } } } } }
+        if self.jam { for (i, c) in self.cols.into_iter().enumerate() { if p.track_mute[i] { continue } let play = |r: Option<u8>| r.and_then(|r| p.cell(i, r as usize)).and_then(|k| if let ClipKind::Pattern(id) = k { p.pat(id) } else { None }); let until = c.next.map_or(f64::MAX, |n| n.1); if let (Some(pt), true) = (play(c.row), a < until) { self.pattern(pt, c.at, c.at, until, a, b, sps) } if let Some((r, at)) = c.next { if at < b { if let Some(pt) = play(r) { self.pattern(pt, at, at, f64::MAX, a, b, sps) } } } } }
+        else if self.song { for c in &p.clips { if c.mute { continue } if let ClipKind::Pattern(id) = c.kind { let (s, e) = (c.start as f64, (c.start + c.len) as f64); if b > s && a < e && !p.track_mute[c.track] { if let Some(pt) = p.pat(id) { self.pattern(pt, s - c.off as f64, s, e, a, b, sps) } } } } }
         else { let pt = p.cur_pat().clone(); self.pattern(&pt, 0., 0., pt.len as f64, a, b, sps) }
         if self.metro { let q = (a / 4.).ceil() * 4.; if q < b { self.tick = (self.latency() as i64, if (q as i64) % 16 == 0 { 1.5 } else { 1. }) } }
     }
@@ -199,14 +216,22 @@ impl Engine {
         }
     }
 
-    fn audio_clips(&mut self, a: f64, sps: f32, n: usize) {
-        for c in &self.proj.clips { if c.mute { continue } if let ClipKind::Audio { smp, offset, gain, insert, x: fx } = c.kind {
-            let f0 = (a - c.start as f64) * sps as f64; let len = (c.len * sps) as f64; if f0 + n as f64 <= 0. || f0 >= len || self.proj.track_mute[c.track] { continue }
+    fn audio_clips(&mut self, a: f64, sps: f32, n: usize) { let p = self.proj.clone(); for c in &p.clips { if !c.mute && !p.track_mute[c.track] { self.audio_clip(c, c.start as f64, a, sps, n) } } }
+    /// Loops of the Jam grid. Each starts over at the end of its last whole beat.
+    fn jam_audio(&mut self, a: f64, b: f64, sps: f32, n: usize) {
+        let p = self.proj.clone(); for (i, c) in self.cols.into_iter().enumerate() { if p.track_mute[i] { continue } let until = c.next.map_or(f64::MAX, |x| x.1); for (row, at, from, to) in [(c.row, c.at, a, until), (c.next.and_then(|x| x.0), until, until, f64::MAX)] {
+            if from >= b || at >= b || a >= to { continue } let Some(k) = row.and_then(|r| p.cell(i, r as usize)) else { continue }; let ClipKind::Audio { smp, offset, x, .. } = k else { continue }; let Some(s) = self.bank.iter().find(|b| b.0 == smp) else { continue }; let len = loop_len(s.1.secs() - offset, &x, p.bpm) as f64;
+            // A repeat can begin inside this block, so the one before it and the one after it both get a chance.
+            let r0 = ((a - at) / len).floor().max(0.); for r in [r0, r0 + 1.] { let st = at + r * len; if st < b && st < to { self.audio_clip(&Clip { len: len.min(to - st) as f32, kind: k, ..CLIP }, st, a, sps, n) } } } }
+    }
+    fn audio_clip(&mut self, c: &Clip, start: f64, a: f64, sps: f32, n: usize) {
+        if let ClipKind::Audio { smp, offset, gain, insert, x: fx } = c.kind {
+            let f0 = (a - start) * sps as f64; let len = (c.len * sps) as f64; if f0 + n as f64 <= 0. || f0 >= len { return }
             // A stretched copy that isn't ready yet is replaced by the file itself.
             let (hit, ratio) = match fx.key(smp, self.proj.bpm).and_then(|k| self.bank.iter().find(|b| b.0 == k)) { Some(b) => (Some(b), fx.ratio(self.proj.bpm)), None => (self.bank.iter().find(|b| b.0 == smp), 1.) };
-            let Some(s) = hit.map(|b| &b.1) else { continue }; let k = s.sr as f64 / self.sr as f64; let base = offset as f64 * ratio as f64 * s.sr as f64; let (fi, fo) = ((fx.fin * sps) as f64, (fx.fout * sps) as f64); let t = insert as usize; let fd = 0.004 * self.sr as f64;
+            let Some(s) = hit.map(|b| &b.1) else { return }; let k = s.sr as f64 / self.sr as f64; let base = offset as f64 * ratio as f64 * s.sr as f64; let (fi, fo) = ((fx.fin * sps) as f64, (fx.fout * sps) as f64); let t = insert as usize; let fd = 0.004 * self.sr as f64;
             for i in 0..n { let f = f0 + i as f64; if f < 0. || f >= len { continue } let e = ((f / fd.max(fi)).min((len - f) / fd.max(fo))).min(1.) as f32 * gain; let (x, y) = s.read(base + f * k); self.bl[t][i] += x * e; self.br[t][i] += y * e }
-        } }
+        }
     }
 
     fn mix(&mut self, n: usize, sps: f32) {
@@ -227,6 +252,8 @@ impl Engine {
         }
     }
 }
+/// How long a loop is in the Jam grid: its length in steps, to the nearest beat.
+pub fn loop_len(secs: f32, x: &ClipFx, bpm: f32) -> f32 { let l = secs.max(0.05) * x.ratio(bpm) * bpm / 15.; (l / 4.).round().max(1.) * 4. }
 type Ramps = [((f32, f32), (f32, f32)); MAX_CH + 1];
 fn push_ev(q: &mut Plug, e: PEvent) { if q.n < 128 { q.ev[q.n] = e; q.n += 1 } }
 #[inline] pub fn stepf(bpm: f32, sr: f32) -> f32 { sr * 15. / bpm }

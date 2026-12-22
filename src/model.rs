@@ -12,6 +12,8 @@ pub const PN: usize = 28;
 pub const FN: usize = 12;
 pub const MAX_CH: usize = 200;
 pub const PL_TRACKS: usize = 64;
+/// The Jam grid. Its columns are the first tracks of the song.
+pub const JAM_COLS: usize = 8; pub const JAM_ROWS: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Unit { Pct, St, Ct, Hz, Sec, Ms, Db, Num, Int, X, Steps, Pan, Choice(&'static [&'static str]) }
@@ -112,7 +114,7 @@ pub struct Channel { pub id: Id, pub name: String, pub color: u32, pub inst: Ins
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Note { pub s: f32, pub l: f32, pub p: u8, pub v: f32, #[serde(default, skip_serializing_if = "zero")] pub pan: f32, /// Bends the notes already sounding to this pitch instead of starting a new one.
     #[serde(default, skip_serializing_if = "off")] pub slide: bool }
-fn zero(x: &f32) -> bool { *x == 0. } fn off(x: &bool) -> bool { !*x }
+fn zero(x: &f32) -> bool { *x == 0. } fn off(x: &bool) -> bool { !*x } fn none(x: &Id) -> bool { *x == 0 }
 pub const NOTE: Note = Note { s: 0., l: 1., p: 60, v: 0.8, pan: 0., slide: false };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -130,8 +132,11 @@ impl ClipFx {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip { pub id: Id, pub track: usize, pub start: f32, pub len: f32, pub kind: ClipKind, /// Steps skipped at the start of a pattern or automation clip.
-    #[serde(default, skip_serializing_if = "zero")] pub off: f32, #[serde(default, skip_serializing_if = "off")] pub mute: bool }
-pub const CLIP: Clip = Clip { id: 0, track: 0, start: 0., len: 16., kind: ClipKind::Pattern(0), off: 0., mute: false };
+    #[serde(default, skip_serializing_if = "zero")] pub off: f32, #[serde(default, skip_serializing_if = "off")] pub mute: bool, /// Recordings made in one go share this number, so the best parts of each can be picked.
+    #[serde(default, skip_serializing_if = "none")] pub take: Id }
+/// One slot of the Jam grid.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)] pub struct Cell { pub col: u8, pub row: u8, pub kind: ClipKind }
+pub const CLIP: Clip = Clip { id: 0, track: 0, start: 0., len: 16., kind: ClipKind::Pattern(0), off: 0., mute: false, take: 0 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Target { Tempo, InsertVol(u8), InsertPan(u8), ChanVol(Id), ChanPan(Id), ChanParam(Id, u8), FxMix(u8, Id), FxParam(u8, Id, u8), /// A knob inside a plugin: the sound or effect it belongs to, and the plugin's own number for the knob.
@@ -154,12 +159,12 @@ pub struct SampleRef { pub id: Id, pub name: String, pub path: String, #[serde(d
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub v: u32, pub name: String, pub bpm: f32, pub swing: f32, pub channels: Vec<Channel>, pub patterns: Vec<Arc<Pattern>>, pub clips: Vec<Clip>, pub track_names: Vec<String>, pub track_mute: Vec<bool>,
-    pub mixer: Vec<Insert>, pub autos: Vec<Arc<Auto>>, pub samples: Vec<SampleRef>, pub cur: Id, pub next: Id, pub loop_on: bool, pub loop_a: f32, pub loop_b: f32, #[serde(default)] pub markers: Vec<(f32, String)>, #[serde(default)] pub track_color: Vec<Option<u32>>,
+    pub mixer: Vec<Insert>, pub autos: Vec<Arc<Auto>>, pub samples: Vec<SampleRef>, pub cur: Id, pub next: Id, pub loop_on: bool, pub loop_a: f32, pub loop_b: f32, #[serde(default)] pub markers: Vec<(f32, String)>, #[serde(default)] pub track_color: Vec<Option<u32>>, #[serde(default)] pub jam: Vec<Cell>, #[serde(default)] pub scenes: Vec<String>,
 }
 
 impl Project {
     pub fn new(name: &str, bpm: f32) -> Self {
-        let mut p = Project { v: 2, name: name.into(), bpm, swing: 0., channels: vec![], patterns: vec![], clips: vec![], track_names: vec![], track_mute: vec![], mixer: vec![], autos: vec![], samples: vec![], cur: 0, next: 1, loop_on: false, loop_a: 0., loop_b: 64., markers: vec![], track_color: vec![None; PL_TRACKS] };
+        let mut p = Project { v: 2, name: name.into(), bpm, swing: 0., channels: vec![], patterns: vec![], clips: vec![], track_names: vec![], track_mute: vec![], mixer: vec![], autos: vec![], samples: vec![], cur: 0, next: 1, loop_on: false, loop_a: 0., loop_b: 64., markers: vec![], track_color: vec![None; PL_TRACKS], jam: vec![], scenes: vec![] };
         p.track_names = (1..=PL_TRACKS).map(|i| format!("Track {i}")).collect();
         p.track_mute = vec![false; PL_TRACKS];
         p.mixer = (0..INSERTS).map(|i| Insert { name: if i == 0 { "Master".into() } else { format!("Insert {i}") }, vol: 0.8, pan: 0., mute: false, solo: false, out: 0, fx: vec![], color: None, sends: vec![] }).collect();
@@ -172,6 +177,7 @@ impl Project {
     pub fn pat(&self, id: Id) -> Option<&Arc<Pattern>> { self.patterns.iter().find(|p| p.id == id) }
     pub fn cur_pat(&self) -> &Arc<Pattern> { self.pat(self.cur).unwrap_or(&self.patterns[0]) }
     pub fn cur_mut(&mut self) -> &mut Pattern { let i = self.patterns.iter().position(|p| p.id == self.cur).unwrap_or(0); Arc::make_mut(&mut self.patterns[i]) }
+    pub fn cell(&self, col: usize, row: usize) -> Option<ClipKind> { self.jam.iter().find(|c| c.col as usize == col && c.row as usize == row).map(|c| c.kind) }
     pub fn song_len(&self) -> f32 { self.clips.iter().map(|c| c.start + c.len).fold(16., f32::max) }
     pub fn free_insert(&self) -> u8 { (1..INSERTS as u8).find(|i| self.channels.iter().all(|c| c.insert != *i) && self.mixer[*i as usize].fx.is_empty() && self.mixer[*i as usize].name.starts_with("Insert")).unwrap_or(0) }
     pub fn target_spec(&self, t: Target) -> Option<(Spec, String)> {
@@ -207,6 +213,8 @@ impl Project {
         let (pi, ai, si): (Vec<Id>, Vec<Id>, Vec<Id>) = (self.patterns.iter().map(|p| p.id).collect(), self.autos.iter().map(|p| p.id).collect(), self.samples.iter().map(|p| p.id).collect());
         self.clips.retain(|c| match c.kind { ClipKind::Pattern(i) => pi.contains(&i), ClipKind::Auto(i) => ai.contains(&i), ClipKind::Audio { smp, .. } => si.contains(&smp) });
         for c in &mut self.clips { c.track = c.track.min(PL_TRACKS - 1); c.start = f(c.start, 0., 16384., 0.); c.len = f(c.len, 0.25, 8192., 16.); c.off = f(c.off, 0., 8192., 0.); if let ClipKind::Audio { offset, gain, insert, x, .. } = &mut c.kind { x.fit = f(x.fit, 0., 300., 0.); if x.fit < 30. { x.fit = 0. } x.pitch = f(x.pitch, -24., 24., 0.); x.fin = f(x.fin, 0., 8192., 0.); x.fout = f(x.fout, 0., 8192., 0.); *offset = f(*offset, 0., 36000., 0.); *gain = f(*gain, 0., 4., 1.); *insert = (*insert).min(INSERTS as u8 - 1) } }
+        self.jam.retain(|c| (c.col as usize) < JAM_COLS && (c.row as usize) < JAM_ROWS && match c.kind { ClipKind::Pattern(i) => pi.contains(&i), ClipKind::Audio { smp, .. } => si.contains(&smp), _ => false }); self.jam.truncate(JAM_COLS * JAM_ROWS); let mut seen = [[false; JAM_ROWS]; JAM_COLS]; self.jam.retain(|c| !std::mem::replace(&mut seen[c.col as usize][c.row as usize], true));
+        for c in &mut self.jam { if let ClipKind::Audio { offset, gain, insert, x, .. } = &mut c.kind { *offset = f(*offset, 0., 36000., 0.); *gain = f(*gain, 0., 4., 1.); *insert = (*insert).min(INSERTS as u8 - 1); x.fit = f(x.fit, 0., 300., 0.); if x.fit < 30. { x.fit = 0. } x.pitch = f(x.pitch, -24., 24., 0.); x.fin = 0.; x.fout = 0. } } self.scenes.truncate(JAM_ROWS); self.scenes.iter_mut().for_each(cut);
         let base = Project::new("x", 120.); self.mixer.truncate(INSERTS); while self.mixer.len() < INSERTS { self.mixer.push(base.mixer[self.mixer.len()].clone()) }
         for x in &mut self.samples { x.color = x.color.map(color_ok) } for (i, m) in self.mixer.iter_mut().enumerate() { m.color = m.color.map(color_ok); cut(&mut m.name); m.vol = f(m.vol, 0., 1.25, 0.8); m.pan = f(m.pan, -1., 1., 0.); if m.out as usize <= i || m.out as usize >= INSERTS { m.out = 0 } m.sends.retain(|s| s.0 as usize > i && (s.0 as usize) < INSERTS && i > 0 && s.1.is_finite()); m.sends.truncate(8); for s in &mut m.sends { s.1 = s.1.clamp(0., 1.25) } m.fx.truncate(10);
             for x in &mut m.fx { x.mix = f(x.mix, 0., 1., 1.); for (i, s) in x.kind.specs().iter().enumerate() { x.p[i] = s.clean(x.p[i]) } } }

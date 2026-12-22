@@ -36,5 +36,5 @@ impl App {
         if s.inst == Inst::Real { if !crate::real::loaded() { self.hear_wait = SOUNDS.iter().position(|x| x.name == s.name); self.need_real(); return } if self.known.insert(PVID) { if let Some(rt) = crate::real::RealRt::new(self.a.sr) { self.a.send(Cmd::Plug(PVID, Rt::Real(Box::new(rt)))) } } }
         let c = Channel { id: 0, name: String::new(), color: 0, inst: s.inst, p: s.params(), sample: None, vol: 0.8, pan: 0., mute: false, solo: false, insert: 0, plugin: None }; self.a.send(Cmd::Preview(Box::new(c), None)) }
     /// Handles anything dropped onto a list of channels or the mixer.
-    pub fn dropped(&mut self, d: &Drag, mixer: bool) { match d { Drag::Sound(i) => { let id = self.p.add_sound(&SOUNDS[*i]); self.select(id); self.reveal(); self.touch() } Drag::File(f) => { self.add_file(&f.clone()); } Drag::Plugin(i) => self.add_plugin(*i, mixer), Drag::Clip(_) => {} } }
+    pub fn dropped(&mut self, d: &Drag, mixer: bool) { match d { Drag::Cell(..) => {} Drag::Sound(i) => { let id = self.p.add_sound(&SOUNDS[*i]); self.select(id); self.reveal(); self.touch() } Drag::File(f) => { self.add_file(&f.clone()); } Drag::Plugin(i) => self.add_plugin(*i, mixer), Drag::Clip(_) => {} } }
 }
