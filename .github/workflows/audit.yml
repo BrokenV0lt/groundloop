@@ -1,0 +1,14 @@
+# Checks every week whether a library Groundloop uses has a known security problem. A failure emails the owner.
+name: security check
+on:
+  schedule:
+    - cron: "23 14 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo install cargo-audit --locked && cargo audit

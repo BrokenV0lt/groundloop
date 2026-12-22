@@ -7,7 +7,9 @@ pub type Bank = HashMap<Id, Arc<Sample>>;
 pub const AUDIO: [&str; 8] = ["wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "aac"];
 pub fn is_audio(p: &Path) -> bool { p.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO.contains(&e.to_lowercase().as_str())) }
 
-pub fn load_sample(path: &Path) -> Result<Sample, String> {
+/// Reads an audio file. A damaged file can trip up the decoder, which must not take the app down.
+pub fn load_sample(path: &Path) -> Result<Sample, String> { std::panic::catch_unwind(|| read_sample(path)).unwrap_or_else(|_| Err(format!("Couldn't read {}: the file is damaged", path.file_name().unwrap_or_default().to_string_lossy()))) }
+fn read_sample(path: &Path) -> Result<Sample, String> {
     use symphonia::core::{codecs::audio::AudioDecoderOptions, errors::Error, formats::{probe::Hint, TrackType}, io::MediaSourceStream};
     let bad = |e: &dyn std::fmt::Display| format!("Couldn't read {}: {e}", path.file_name().unwrap_or_default().to_string_lossy());
     let f = fs::File::open(path).map_err(|e| bad(&e))?; let mut h = Hint::new(); if let Some(e) = path.extension().and_then(|e| e.to_str()) { h.with_extension(e); }
@@ -37,7 +39,7 @@ pub fn write_wav(path: &Path, lr: &[f32], sr: u32, bits: Bits) -> std::io::Resul
 pub fn setup(e: &mut Engine, p: &Project, bank: &Bank, sr: f32) -> Vec<(Id, crate::vst::Host)> {
     let mut hosts = vec![];
     for s in &p.samples { if let Some(b) = bank.get(&s.id) { e.apply(Cmd::Sample(s.id, b.clone())) } }
-    let mut load = |id: Id, r: &Option<PluginRef>| r.as_ref().and_then(|r| crate::vst::Host::load(&r.path, &r.cid, &r.state, sr).ok()).map(|(h, rt)| { hosts.push((id, h)); rt });
+    let mut load = |id: Id, r: &Option<PluginRef>| r.as_ref().and_then(|r| crate::vst::load(r, sr).ok()).map(|(h, rt)| { hosts.push((id, h)); rt });
     for f in p.mixer.iter().flat_map(|m| &m.fx) { let pl = load(f.id, &f.plugin); e.apply(Cmd::Fx(Box::new(crate::dsp::FxRt::new(f.id, f.kind, sr, pl)))) }
     for c in &p.channels { if let Some(rt) = load(c.id, &c.plugin) { e.apply(Cmd::Plug(c.id, Rt::Vst(rt))) } if c.inst == Inst::Real { if let Some(rt) = crate::real::RealRt::new(sr) { e.apply(Cmd::Plug(c.id, Rt::Real(Box::new(rt)))) } } }
     hosts
@@ -72,20 +74,22 @@ pub fn save_project(p: &mut Project, path: &Path) -> Result<(), String> {
     for (i, s) in p.samples.iter_mut().enumerate() { let src = PathBuf::from(&s.path); if !src.is_file() { continue } let folder = dir.join(&sub); if src.parent() != Some(&folder) { fs::create_dir_all(&folder).map_err(e)?; let ext = src.extension().unwrap_or_default().to_string_lossy().to_string(); let dst = folder.join(format!("{}-{}.{ext}", safe(&s.name), s.id)); if !dst.exists() { fs::copy(&src, &dst).map_err(e)?; } s.path = dst.to_string_lossy().into() } out.samples[i].path = format!("{sub}/{}", Path::new(&s.path).file_name().unwrap_or_default().to_string_lossy()) }
     write_atomic(path, &serde_json::to_vec(&out).map_err(|e| e.to_string())?).map_err(e)
 }
+/// Network addresses. A song from someone else must not make this PC contact their server.
+fn remote(p: &str) -> bool { let b: Vec<char> = p.trim_start().chars().take(2).map(|c| if c == '/' { '\\' } else { c }).collect(); b == ['\\', '\\'] || p.contains("://") }
 pub fn load_project(path: &Path) -> Result<(Project, Bank, Vec<String>), String> {
     if fs::metadata(path).map_err(|e| format!("Couldn't open the file: {e}"))?.len() > 64 << 20 { return Err("That file is too big to be a project.".into()) }
     let d = fs::read(path).map_err(|e| format!("Couldn't open the file: {e}"))?; let mut p: Project = serde_json::from_slice(&d).map_err(|_| "That isn't a Groundloop project.".to_string())?; p = p.sanitize()?;
     let mut bank = Bank::new(); let mut missing = vec![]; let dir = path.parent().unwrap_or(Path::new("."));
-    for s in &mut p.samples { let q = PathBuf::from(&s.path); let q = if q.is_absolute() { q } else { dir.join(q) }; s.path = q.to_string_lossy().into(); if !is_audio(&q) { missing.push(s.name.clone()); continue } match load_sample(&q) { Ok(x) => { bank.insert(s.id, Arc::new(x)); } Err(_) => missing.push(s.name.clone()) } }
+    let mut secs = 0.; for s in &mut p.samples { if remote(&s.path) { s.path.clear(); missing.push(s.name.clone()); continue } let q = PathBuf::from(&s.path); let q = if q.is_absolute() { q } else { dir.join(q) }; s.path = q.to_string_lossy().into(); if !is_audio(&q) { missing.push(s.name.clone()); continue } if secs > 3. * 3600. { missing.push(s.name.clone()); continue } match load_sample(&q) { Ok(x) => { secs += x.secs(); bank.insert(s.id, Arc::new(x)); } Err(_) => missing.push(s.name.clone()) } }
     Ok((p, bank, missing))
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)] #[serde(default)]
 pub struct Settings {
     pub out_dev: String, pub in_dev: String, pub buffer: u32, pub rate: u32, pub monitor: bool, pub midi_in: String, pub velocity: bool, pub typing: bool, pub rec_snap: f32, pub count_in: u32, pub rec_metro: bool, pub metro: bool,
-    pub theme: usize, pub scale: f32, pub glow: bool, pub fps: u32, pub autosave: bool, pub autosave_min: u32, pub folders: Vec<String>, pub vst_folders: Vec<String>, pub bits: Bits, pub exp_rate: u32, pub rest: bool, pub voices: u32, pub pause_min: bool, pub plugins: Vec<crate::vst::PlugInfo>, pub recent: Vec<String>, pub welcomed: bool, pub look: crate::look::Look, pub scanned: String, pub check_updates: bool,
+    pub theme: usize, pub scale: f32, pub glow: bool, pub fps: u32, pub autosave: bool, pub autosave_min: u32, pub folders: Vec<String>, pub vst_folders: Vec<String>, pub bits: Bits, pub exp_rate: u32, pub rest: bool, pub voices: u32, pub pause_min: bool, pub plugins: Vec<crate::vst::PlugInfo>, pub recent: Vec<String>, pub welcomed: bool, pub look: crate::look::Look, pub scanned: String, pub check_updates: bool, pub start: String,
 }
-impl Default for Settings { fn default() -> Self { Settings { out_dev: String::new(), in_dev: String::new(), buffer: 960, rate: 48000, monitor: false, midi_in: String::new(), velocity: true, typing: true, rec_snap: 1., count_in: 1, rec_metro: true, metro: false, theme: 0, scale: 1., glow: true, fps: 60, autosave: true, autosave_min: 2, folders: vec![], vst_folders: vec![], bits: Bits::B24, exp_rate: 48000, rest: true, voices: 256, pause_min: true, plugins: vec![], recent: vec![], welcomed: false, look: Default::default(), scanned: String::new(), check_updates: true } } }
+impl Default for Settings { fn default() -> Self { Settings { out_dev: String::new(), in_dev: String::new(), buffer: 960, rate: 48000, monitor: false, midi_in: String::new(), velocity: true, typing: true, rec_snap: 1., count_in: 1, rec_metro: true, metro: false, theme: 0, scale: 1., glow: true, fps: 60, autosave: true, autosave_min: 2, folders: vec![], vst_folders: vec![], bits: Bits::B24, exp_rate: 48000, rest: true, voices: 256, pause_min: true, plugins: vec![], recent: vec![], welcomed: false, look: Default::default(), scanned: String::new(), check_updates: true, start: "Blank".into() } } }
 /// The settings folder. The first time, it brings over settings and backups from Voltage Studio, the app's old name.
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("VS_DATA") { let b = PathBuf::from(d); let _ = fs::create_dir_all(&b); return b } let root = if cfg!(windows) { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default() } else { std::env::temp_dir() }; let (b, old) = (root.join("Groundloop"), root.join("Voltage Studio"));
@@ -98,7 +102,7 @@ pub fn open_dir() -> PathBuf { let n = music_dir().join("Projects"); let old = h
 /// The plugins that came with the installer.
 pub fn bundled() -> Option<PathBuf> { std::env::current_exe().ok()?.parent().map(|d| d.join("Plugins")).filter(|d| d.is_dir()) }
 impl Settings {
-    pub fn load() -> Self { let mut s: Settings = fs::read(data_dir().join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default(); s.buffer = s.buffer.clamp(480, 8192); s.rate = s.rate.clamp(44100, 192000); s.exp_rate = s.exp_rate.clamp(44100, 192000); s.scale = if s.scale.is_finite() { s.scale.clamp(0.7, 2.) } else { 1. }; s.fps = s.fps.clamp(15, 240); s.theme = s.theme.min(crate::look::PRESETS.len() - 1); s.look.tidy(); s.voices = s.voices.clamp(16, 512); s.autosave_min = s.autosave_min.clamp(1, 60); s.count_in = s.count_in.min(4); s.recent.truncate(8); s }
+    pub fn load() -> Self { let mut s: Settings = fs::read(data_dir().join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default(); s.buffer = s.buffer.clamp(480, 8192); s.rate = s.rate.clamp(44100, 192000); s.exp_rate = s.exp_rate.clamp(44100, 192000); s.scale = if s.scale.is_finite() { s.scale.clamp(0.7, 2.) } else { 1. }; s.fps = s.fps.clamp(15, 240); s.theme = s.theme.min(crate::look::PRESETS.len() - 1); s.look.tidy(); s.voices = s.voices.clamp(16, 512); s.autosave_min = s.autosave_min.clamp(1, 60); s.count_in = s.count_in.min(4); s.recent.truncate(8); crate::vst::allow(&s.plugins); s }
     pub fn save(&self) { if let Ok(d) = serde_json::to_vec_pretty(self) { let _ = write_atomic(&data_dir().join("settings.json"), &d); } }
 }
 pub fn backups() -> Vec<PathBuf> { let mut v: Vec<PathBuf> = fs::read_dir(data_dir().join("Backups")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("backup-") && n.ends_with(".volt") })).collect()).unwrap_or_default(); v.sort(); v.reverse(); v }

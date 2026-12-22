@@ -182,7 +182,7 @@ impl Project {
         let f = |v: f32, a: f32, b: f32, d: f32| if v.is_finite() { v.clamp(a, b) } else { d };
         let cut = |s: &mut String| if s.chars().count() > 60 { *s = s.chars().take(60).collect() };
         cut(&mut self.name); self.bpm = f(self.bpm, 40., 240., 120.); self.swing = f(self.swing, 0., 1., 0.);
-        self.channels.truncate(MAX_CH); self.patterns.truncate(500); self.clips.truncate(5000); self.autos.truncate(500);
+        self.channels.truncate(MAX_CH); self.patterns.truncate(500); self.clips.truncate(5000); self.autos.truncate(500); self.samples.truncate(500); for s in &mut self.samples { cut(&mut s.name) }
         for c in &mut self.channels { cut(&mut c.name); c.color = color_ok(c.color); c.vol = f(c.vol, 0., 1.25, 0.8); c.pan = f(c.pan, -1., 1., 0.); c.insert = c.insert.min(INSERTS as u8 - 1); for (i, s) in c.inst.specs().iter().enumerate() { c.p[i] = s.clean(c.p[i]) } }
         if self.patterns.is_empty() { return Err("The project has no patterns.".into()) }
         for p in &mut self.patterns { let p = Arc::make_mut(p); cut(&mut p.name); p.color = color_ok(p.color); p.len = p.len.clamp(1, 512); let len = p.len as f32;

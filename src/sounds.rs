@@ -48,7 +48,9 @@ impl B {
     fn fx(&mut self, c: usize, kind: FxKind, mix: f32, set: &[(usize, f32)]) { let mut f = self.p.new_fx(kind); f.mix = mix; for (i, v) in set { f.p[*i] = *v } let t = self.p.channels[c].insert as usize; self.p.mixer[t].fx.push(f) }
     fn song(mut self, clips: &[(usize, f32, f32, Id)], names: &[&str]) -> Project { for (t, b, l, p) in clips { let id = self.p.id(); self.p.clips.push(Clip { id, track: *t, start: b * 16., len: l * 16., kind: ClipKind::Pattern(*p) }) } for (i, n) in names.iter().enumerate() { self.p.track_names[i] = n.to_string() } self.p.cur = self.p.patterns[0].id; self.p.loop_b = 64.; self.p }
 }
-pub const TEMPLATES: [&str; 5] = ["Trap", "House", "Lo-fi", "Phonk", "Empty"];
+pub const TEMPLATES: [&str; 6] = ["Blank", "Basic kit", "Trap", "House", "Lo-fi", "Phonk"];
+/// What the app can open with, besides the starters.
+pub const LAST: &str = "My last song";
 pub fn template(name: &str) -> Project {
     match name {
         "Trap" => {
@@ -90,7 +92,8 @@ pub fn template(name: &str) -> Project {
             let co = b.pat("Cowbell", 32, &[(4, N(&[(0., 2., &[65], 0.9), (3., 2., &[65], 0.8), (6., 2., &[68], 0.9), (8., 2., &[65], 0.8), (11., 2., &[63], 0.8), (14., 2., &[60], 0.9), (16., 2., &[63], 0.9), (19., 2., &[63], 0.8), (22., 2., &[65], 0.9), (24., 2., &[63], 0.8), (27., 2., &[60], 0.8), (30., 2., &[58], 0.9)]))]);
             b.song(&[(2, 0., 20., co), (0, 4., 14., dr), (1, 4., 14., ba)], &["Drums", "808", "Cowbell"])
         }
-        _ => { let mut p = Project::new("Untitled", 130.); for n in ["Punch Kick", "Clap", "Closed Hat", "808 Sub", "Pluck"] { p.add_sound(sound(n)); } p }
+        "Basic kit" => { let mut p = Project::new("Untitled", 130.); for n in ["Punch Kick", "Clap", "Closed Hat", "808 Sub", "Pluck"] { p.add_sound(sound(n)); } p }
+        _ => Project::new("Untitled", 130.),
     }
 }
 #[allow(dead_code)] const _U: (usize, usize) = (TU, D);

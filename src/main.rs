@@ -2,6 +2,8 @@
 use std::path::PathBuf;
 
 fn main() {
+    // Never load Windows libraries from the folder a song was opened from.
+    #[cfg(windows)] unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW([0u16].as_ptr()); }
     let a: Vec<String> = std::env::args().collect();
     if a.get(1).is_some_and(|x| x == "--scan") { if let Some(f) = a.get(2) { if let Ok(l) = vs::vst::scan_file(f) { println!("VSCAN {}", serde_json::to_string(&l).unwrap_or_default()) } } let _ = std::io::Write::flush(&mut std::io::stdout()); vs::ui::quit(); std::process::exit(0) }
     if a.get(1).is_some_and(|x| x == "--write-icon") { let _ = std::fs::write(a.get(2).map(String::as_str).unwrap_or("app.ico"), vs::icon::ico(&vs::icon::PRESETS[0].1)); return }

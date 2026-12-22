@@ -2,6 +2,13 @@
 #[derive(Clone, Copy, Default)] pub struct PEvent { pub on: bool, pub pitch: u8, pub vel: f32, pub at: u32 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)] pub struct PlugInfo { pub path: String, pub cid: String, pub name: String, pub vendor: String, pub synth: bool }
 
+/// The plugins found on this PC. A song only names the plugins it uses: it can never choose which file gets loaded.
+static FOUND: std::sync::RwLock<Vec<PlugInfo>> = std::sync::RwLock::new(Vec::new());
+pub fn allow(l: &[PlugInfo]) { if let Ok(mut f) = FOUND.write() { *f = l.to_vec() } }
+/// Finds a song's plugin on this PC by its id. The file location stored in the song only breaks ties.
+pub fn find(r: &crate::model::PluginRef) -> Result<String, String> { let f = FOUND.read().map_err(|_| "The plugin list isn't available.")?; let same = |p: &&PlugInfo| p.cid.eq_ignore_ascii_case(&r.cid); f.iter().find(|p| same(p) && p.path == r.path).or_else(|| f.iter().find(same)).map(|p| p.path.clone()).ok_or_else(|| "it isn't installed on this PC. If you just added it, press Look for plugins in Settings, Plugins.".into()) }
+pub fn load(r: &crate::model::PluginRef, sr: f32) -> Result<(Host, Box<PluginRt>), String> { Host::load(&find(r)?, &r.cid, &r.state, sr) }
+
 #[cfg(windows)] pub use crate::vst_win::{scan_file, Host, PluginRt};
 #[cfg(not(windows))] pub use stub::*;
 #[cfg(not(windows))] mod stub {

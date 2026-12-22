@@ -22,7 +22,7 @@ jobs:
       build: ${{ steps.g.outputs.build }}
       publish: ${{ steps.g.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Is this a new version?
         id: g
         env:
@@ -53,7 +53,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       signed: ${{ steps.signing.outputs.ready }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Version
         id: v
         run: |
@@ -81,11 +81,11 @@ jobs:
       - name: Upload the app for signing
         id: app
         if: steps.signing.outputs.ready == 'yes'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: unsigned-app, path: out/Groundloop.exe }
       - name: Sign the app (approve it in SignPath)
         if: steps.signing.outputs.ready == 'yes'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -102,11 +102,11 @@ jobs:
           cd installer && LC_ALL=C.UTF-8 makensis -V2 -DVERSION="${{ steps.v.outputs.version }}" setup.nsi && mkdir -p ../dist && mv Groundloop-Setup-*.exe ../dist/
       - name: Upload the installer
         id: setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: installer, path: dist/*.exe }
       - name: Sign the installer (approve it in SignPath)
         if: steps.signing.outputs.ready == 'yes'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -119,7 +119,7 @@ jobs:
           output-artifact-directory: signed
       - name: Upload the signed installer
         if: steps.signing.outputs.ready == 'yes'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: installer, path: signed/*.exe, overwrite: true }
 
   windows:
@@ -128,8 +128,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: installer, path: dl }
       - name: Scan with Microsoft Defender
         shell: pwsh
@@ -147,10 +147,10 @@ jobs:
       id-token: write      # prove where the file was built
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: installer, path: rel }
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with: { subject-path: rel/*.exe }
       - name: Release
         env:

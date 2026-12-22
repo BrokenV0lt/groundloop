@@ -1,5 +1,16 @@
 [
  {
+  "version": "3.2.0",
+  "date": "2026-12-22",
+  "notes": [
+   "Groundloop opens to a blank project. Settings, Files lets you open with your last song or a starter instead",
+   "Security: a song from someone else can no longer choose which plugin file gets loaded, or make your PC contact another computer",
+   "Songs find their plugins even if they moved, and you're told which plugins are missing",
+   "AIFF audio files now open",
+   "A damaged audio file shows a message instead of closing the app"
+  ]
+ },
+ {
   "version": "3.1.0",
   "date": "2026-12-22",
   "notes": [

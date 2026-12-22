@@ -1,6 +1,6 @@
 [package]
 name = "groundloop"
-version = "3.1.0"
+version = "3.2.0"
 license = "MIT"
 repository = "https://github.com/BrokenV0lt/groundloop"
 edition = "2021"
@@ -28,7 +28,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 base64 = "0.22"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4"] }
+symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4", "aiff"] }
 
 [target.'cfg(windows)'.dependencies]
 vst3 = "0.3"
@@ -44,7 +44,6 @@ testfeed = []
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = true
 
 [profile.dev]
