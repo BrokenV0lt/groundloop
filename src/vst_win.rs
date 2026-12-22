@@ -130,6 +130,8 @@ impl Host {
         let rt = PluginRt { ptrs, ins, outs, _bufs: bufs, evp: evl.to_com_ptr().unwrap(), ev: evl, ev2: ev2.to_com_ptr().unwrap(), chp: c1.to_com_ptr().unwrap(), ch: c1, outp: c2.to_com_ptr().unwrap(), out: c2, rx, cx: std::mem::zeroed(), t: 0, inner: inner.clone() };
         Ok((Host { inner, view: None, dirty, stuck: path.to_lowercase().contains("airwindows") }, Box::new(rt)))
     } }
+    /// How many samples late this plugin's output is.
+    pub fn latency(&self) -> usize { unsafe { self.inner.proc_.getLatencySamples() as usize } }
     pub fn state(&self) -> String { unsafe {
         let get = |f: &dyn Fn(*mut IBStream) -> tresult| { let s = stream(vec![]); let p = s.to_com_ptr::<IBStream>().unwrap(); if f(p.as_ptr()) == kResultOk { B64.encode(&*s.d.borrow()) } else { String::new() } };
         format!("{}|{}", get(&|s| self.inner.comp.getState(s)), self.inner.ctl.as_ref().map(|c| get(&|s| c.getState(s))).unwrap_or_default())
@@ -163,6 +165,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 }
 
 impl PluginRt {
+    pub fn latency(&self) -> usize { unsafe { self.inner.proc_.getLatencySamples() as usize } }
     /// Runs on the audio thread. Effects read and replace (l, r); instruments ignore what comes in.
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], events: &[PEvent], c: &FxCtx) { unsafe {
         let n = l.len(); let evs = &mut *self.ev.ev.get(); evs.clear();

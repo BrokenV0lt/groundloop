@@ -35,6 +35,15 @@ pub fn write_wav(path: &Path, lr: &[f32], sr: u32, bits: Bits) -> std::io::Resul
     f.flush()
 }
 
+/// Writes an MP3 at a fixed number of kilobits per second.
+pub fn write_mp3(path: &Path, lr: &[f32], sr: u32, kbps: u32, title: &str) -> Result<(), String> {
+    use mp3lame_encoder::*; let e = |x: &dyn std::fmt::Display| format!("Couldn't make the MP3: {x}"); let rate = match kbps { 128 => Bitrate::Kbps128, 192 => Bitrate::Kbps192, 256 => Bitrate::Kbps256, _ => Bitrate::Kbps320 };
+    let mut b = Builder::new().ok_or("Couldn't make the MP3.")?; b.set_num_channels(2).map_err(|x| e(&x))?; b.set_sample_rate(sr).map_err(|x| e(&x))?; b.set_brate(rate).map_err(|x| e(&x))?; b.set_quality(Quality::Best).map_err(|x| e(&x))?; let t = title.as_bytes(); let _ = b.set_id3_tag(Id3Tag { title: t, artist: &[], album: &[], album_art: &[], year: &[], comment: &[] });
+    let mut enc = b.build().map_err(|x| e(&x))?; let mut o: Vec<u8> = Vec::new();
+    for c in lr.chunks(1152 * 2 * 64) { let c: Vec<f32> = c.iter().map(|x| x.clamp(-1., 1.)).collect(); o.reserve(max_required_buffer_size(c.len() / 2)); enc.encode_to_vec(InterleavedPcm(&c), &mut o).map_err(|x| e(&x))?; }
+    o.reserve(7200); enc.flush_to_vec::<FlushNoGap>(&mut o).map_err(|x| e(&x))?; fs::write(path, o).map_err(|x| e(&x))
+}
+
 /// Builds everything a project needs from the engine: samples, effects and plugins.
 pub fn setup(e: &mut Engine, p: &Project, bank: &Bank, sr: f32) -> Vec<(Id, crate::vst::Host)> {
     let mut hosts = vec![];
@@ -42,16 +51,21 @@ pub fn setup(e: &mut Engine, p: &Project, bank: &Bank, sr: f32) -> Vec<(Id, crat
     let mut load = |id: Id, r: &Option<PluginRef>| r.as_ref().and_then(|r| crate::vst::load(r, sr).ok()).map(|(h, rt)| { hosts.push((id, h)); rt });
     for f in p.mixer.iter().flat_map(|m| &m.fx) { let pl = load(f.id, &f.plugin); e.apply(Cmd::Fx(Box::new(crate::dsp::FxRt::new(f.id, f.kind, sr, pl)))) }
     for c in &p.channels { if let Some(rt) = load(c.id, &c.plugin) { e.apply(Cmd::Plug(c.id, Rt::Vst(rt))) } if c.inst == Inst::Real { if let Some(rt) = crate::real::RealRt::new(sr) { e.apply(Cmd::Plug(c.id, Rt::Real(Box::new(rt)))) } } }
+    let lat: HashMap<Id, usize> = hosts.iter().map(|h: &(Id, crate::vst::Host)| (h.0, h.1.latency())).collect(); e.apply(Cmd::Pdc(Pdc::new(&plan(p, sr, |i| lat.get(&i).copied().unwrap_or(0))))); for (k, _, _) in fits(p) { if let Some(b) = bank.get(&k) { e.apply(Cmd::Sample(k, b.clone())) } }
     hosts
 }
+/// The stretched copies a song needs: id, sample, and how to stretch it.
+pub fn fits(p: &Project) -> Vec<(Id, Id, ClipFx)> { let mut o: Vec<(Id, Id, ClipFx)> = vec![]; for c in &p.clips { if let ClipKind::Audio { smp, x, .. } = c.kind { if let Some(k) = x.key(smp, p.bpm) { if !o.iter().any(|y| y.0 == k) { o.push((k, smp, x)) } } } } o }
 /// Renders faster than real time. `stem` renders only one mixer insert.
 pub fn render(p: &Project, bank: &Bank, sr: f32, song: bool, stem: Option<usize>, mut tick: impl FnMut(f32) -> bool) -> Option<Vec<f32>> {
     let mut p = p.clone(); p.loop_on = false; if let Some(t) = stem { for (i, m) in p.mixer.iter_mut().enumerate() { m.solo = i == t } p.mixer[0].fx.clear() }
-    let mut e = Engine::new(sr, Arc::new(p.clone()), Shared::new()); e.offline = true; let _hosts = setup(&mut e, &p, bank, sr); e.apply(Cmd::Song(song)); e.apply(Cmd::Play(0.)); let end = e.length();
+    let mut bank = bank.clone(); let bank = &mut bank; if song { for (k, s, x) in fits(&p) { if !bank.contains_key(&k) { if let Some(b) = bank.get(&s) { let n = crate::stretch::stretch(b, x.ratio(p.bpm), x.pitch); bank.insert(k, Arc::new(n)); } } } }
+    let mut e = Engine::new(sr, Arc::new(p.clone()), Shared::new()); e.offline = true; let _hosts = setup(&mut e, &p, bank, sr); let late = e.latency(); e.apply(Cmd::Song(song)); e.apply(Cmd::Play(0.)); let end = e.length();
     let mut out = Vec::with_capacity((end as f32 * stepf(p.bpm, sr)) as usize * 2 + 400_000); let mut b = [0f32; 1024]; let mut n = 0;
     while e.pos < end && out.len() < 48000 * 2 * 3600 { let left = ((end - e.pos) * stepf(p.bpm, sr) as f64).ceil() as usize; let k = left.clamp(1, 512) * 2; e.process(&mut b[..k]); out.extend_from_slice(&b[..k]); n += 1; if n % 64 == 0 && !tick((e.pos / end) as f32) { return None } }
-    e.playing = false; for _ in 0..(12. * sr) as usize / 512 { e.process(&mut b); out.extend_from_slice(&b); if b.iter().all(|x| x.abs() < 1e-4) { break } }
-    Some(out)
+    e.playing = false; for i in 0..((12. * sr) as usize + late) / 512 { e.process(&mut b); out.extend_from_slice(&b); if i * 512 > late && b.iter().all(|x| x.abs() < 1e-4) { break } }
+    // Plugins that work ahead make everything come out late. Cut that off so the song starts on time.
+    out.drain(..(late * 2).min(out.len())); Some(out)
 }
 
 pub fn midi(p: &Project, song: bool) -> Vec<u8> {
@@ -78,18 +92,25 @@ pub fn save_project(p: &mut Project, path: &Path) -> Result<(), String> {
 fn remote(p: &str) -> bool { let b: Vec<char> = p.trim_start().chars().take(2).map(|c| if c == '/' { '\\' } else { c }).collect(); b == ['\\', '\\'] || p.contains("://") }
 pub fn load_project(path: &Path) -> Result<(Project, Bank, Vec<String>), String> {
     if fs::metadata(path).map_err(|e| format!("Couldn't open the file: {e}"))?.len() > 64 << 20 { return Err("That file is too big to be a project.".into()) }
-    let d = fs::read(path).map_err(|e| format!("Couldn't open the file: {e}"))?; let mut p: Project = serde_json::from_slice(&d).map_err(|_| "That isn't a Groundloop project.".to_string())?; p = p.sanitize()?;
-    let mut bank = Bank::new(); let mut missing = vec![]; let dir = path.parent().unwrap_or(Path::new("."));
+    let d = fs::read(path).map_err(|e| format!("Couldn't open the file: {e}"))?; let mut p: Project = serde_json::from_slice(&d).map_err(|_| "That isn't a Groundloop project.".to_string())?; let dir = path.parent().unwrap_or(Path::new(".")); p = p.sanitize()?; let (bank, missing) = read_samples(&mut p, dir); Ok((p, bank, missing))
+}
+/// Reads the audio files a song uses. Returns them with the names of any that are missing.
+pub fn read_samples(p: &mut Project, dir: &Path) -> (Bank, Vec<String>) {
+    let mut bank = Bank::new(); let mut missing = vec![];
     let mut secs = 0.; for s in &mut p.samples { if remote(&s.path) { s.path.clear(); missing.push(s.name.clone()); continue } let q = PathBuf::from(&s.path); let q = if q.is_absolute() { q } else { dir.join(q) }; s.path = q.to_string_lossy().into(); if !is_audio(&q) { missing.push(s.name.clone()); continue } if secs > 3. * 3600. { missing.push(s.name.clone()); continue } match load_sample(&q) { Ok(x) => { secs += x.secs(); bank.insert(s.id, Arc::new(x)); } Err(_) => missing.push(s.name.clone()) } }
-    Ok((p, bank, missing))
+    (bank, missing)
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)] #[serde(default)]
 pub struct Settings {
     pub out_dev: String, pub in_dev: String, pub buffer: u32, pub rate: u32, pub monitor: bool, pub midi_in: String, pub velocity: bool, pub typing: bool, pub rec_snap: f32, pub count_in: u32, pub rec_metro: bool, pub metro: bool,
-    pub theme: usize, pub scale: f32, pub glow: bool, pub fps: u32, pub autosave: bool, pub autosave_min: u32, pub folders: Vec<String>, pub vst_folders: Vec<String>, pub bits: Bits, pub exp_rate: u32, pub rest: bool, pub voices: u32, pub pause_min: bool, pub plugins: Vec<crate::vst::PlugInfo>, pub recent: Vec<String>, pub welcomed: bool, pub look: crate::look::Look, pub scanned: String, pub check_updates: bool, pub start: String,
+    pub theme: usize, pub scale: f32, pub glow: bool, pub fps: u32, pub autosave: bool, pub autosave_min: u32, pub folders: Vec<String>, pub vst_folders: Vec<String>, pub bits: Bits, pub exp_rate: u32, pub rest: bool, pub voices: u32, pub pause_min: bool, pub plugins: Vec<crate::vst::PlugInfo>, pub recent: Vec<String>, pub welcomed: bool, pub look: crate::look::Look, pub scanned: String, pub check_updates: bool, pub start: String, pub lay: Layout, pub clock: bool, /// Kilobits per second for MP3 exports.
+    pub mp3: u32,
 }
-impl Default for Settings { fn default() -> Self { Settings { out_dev: String::new(), in_dev: String::new(), buffer: 960, rate: 48000, monitor: false, midi_in: String::new(), velocity: true, typing: true, rec_snap: 1., count_in: 1, rec_metro: true, metro: false, theme: 0, scale: 1., glow: true, fps: 60, autosave: true, autosave_min: 2, folders: vec![], vst_folders: vec![], bits: Bits::B24, exp_rate: 48000, rest: true, voices: 256, pause_min: true, plugins: vec![], recent: vec![], welcomed: false, look: Default::default(), scanned: String::new(), check_updates: true, start: "Blank".into() } } }
+impl Default for Settings { fn default() -> Self { Settings { out_dev: String::new(), in_dev: String::new(), buffer: 960, rate: 48000, monitor: false, midi_in: String::new(), velocity: true, typing: true, rec_snap: 1., count_in: 1, rec_metro: true, metro: false, theme: 0, scale: 1., glow: true, fps: 60, autosave: true, autosave_min: 2, folders: vec![], vst_folders: vec![], bits: Bits::B24, exp_rate: 48000, rest: true, voices: 256, pause_min: true, plugins: vec![], recent: vec![], welcomed: false, look: Default::default(), scanned: String::new(), check_updates: true, start: "Blank".into(), lay: Layout::default(), clock: false, mp3: 320 } } }
+/// How the window is arranged. `space` is Studio, Write, Mix or Arrange; `split` is the song's share of the height in each.
+#[derive(Clone, Serialize, Deserialize, Debug)] #[serde(default)] pub struct Layout { pub space: u8, pub split: [f32; 4], pub across: f32, pub lib: bool, pub picker: bool }
+impl Default for Layout { fn default() -> Self { Layout { space: 0, split: [0.45, 0.3, 0., 1.], across: 0.54, lib: true, picker: true } } }
 /// The settings folder. The first time, it brings over settings and backups from Voltage Studio, the app's old name.
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("VS_DATA") { let b = PathBuf::from(d); let _ = fs::create_dir_all(&b); return b } let root = if cfg!(windows) { std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default() } else { std::env::temp_dir() }; let (b, old) = (root.join("Groundloop"), root.join("Voltage Studio"));
@@ -102,7 +123,7 @@ pub fn open_dir() -> PathBuf { let n = music_dir().join("Projects"); let old = h
 /// The plugins that came with the installer.
 pub fn bundled() -> Option<PathBuf> { std::env::current_exe().ok()?.parent().map(|d| d.join("Plugins")).filter(|d| d.is_dir()) }
 impl Settings {
-    pub fn load() -> Self { let mut s: Settings = fs::read(data_dir().join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default(); s.buffer = s.buffer.clamp(480, 8192); s.rate = s.rate.clamp(44100, 192000); s.exp_rate = s.exp_rate.clamp(44100, 192000); s.scale = if s.scale.is_finite() { s.scale.clamp(0.7, 2.) } else { 1. }; s.fps = s.fps.clamp(15, 240); s.theme = s.theme.min(crate::look::PRESETS.len() - 1); s.look.tidy(); s.voices = s.voices.clamp(16, 512); s.autosave_min = s.autosave_min.clamp(1, 60); s.count_in = s.count_in.min(4); s.recent.truncate(8); crate::vst::allow(&s.plugins); s }
+    pub fn load() -> Self { let mut s: Settings = fs::read(data_dir().join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default(); s.buffer = s.buffer.clamp(480, 8192); s.rate = s.rate.clamp(44100, 192000); s.exp_rate = s.exp_rate.clamp(44100, 192000); s.scale = if s.scale.is_finite() { s.scale.clamp(0.7, 2.) } else { 1. }; s.fps = s.fps.clamp(15, 240); s.theme = s.theme.min(crate::look::PRESETS.len() - 1); s.look.tidy(); s.voices = s.voices.clamp(16, 512); s.autosave_min = s.autosave_min.clamp(1, 60); s.count_in = s.count_in.min(4); s.recent.truncate(8); s.lay.space = s.lay.space.min(3); for (x, d) in s.lay.split.iter_mut().zip(Layout::default().split) { *x = if x.is_finite() { x.clamp(0., 1.) } else { d } } s.lay.across = if s.lay.across.is_finite() { s.lay.across.clamp(0.32, 0.68) } else { 0.54 }; s.mp3 = if [128, 192, 256, 320].contains(&s.mp3) { s.mp3 } else { 320 }; crate::vst::allow(&s.plugins); s }
     pub fn save(&self) { if let Ok(d) = serde_json::to_vec_pretty(self) { let _ = write_atomic(&data_dir().join("settings.json"), &d); } }
 }
 pub fn backups() -> Vec<PathBuf> { let mut v: Vec<PathBuf> = fs::read_dir(data_dir().join("Backups")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("backup-") && n.ends_with(".volt") })).collect()).unwrap_or_default(); v.sort(); v.reverse(); v }
@@ -110,6 +131,32 @@ pub fn backup(p: &Project) -> Result<(), String> {
     let d = data_dir().join("Backups"); fs::create_dir_all(&d).map_err(|e| e.to_string())?; let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     write_atomic(&d.join(format!("backup-{t:012}.volt")), &serde_json::to_vec(p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?; for old in backups().into_iter().skip(10) { let _ = fs::remove_file(old); } Ok(())
 }
+/// Keeps the song on disk while it has unsaved changes. The file is removed when the app closes normally, so finding one means it didn't.
+/// Each running copy of the app holds a lock on its own file, so two open copies never take each other's songs.
+pub struct Rescue { file: PathBuf, lock: Option<fs::File>, tx: Option<std::sync::mpsc::Sender<Option<Box<Rescued>>>>, th: Option<std::thread::JoinHandle<()>> }
+#[derive(Serialize, Deserialize)] pub struct Rescued { pub path: Option<PathBuf>, pub project: Project }
+impl Rescue {
+    pub fn new() -> Self { let d = data_dir().join("Rescue"); let _ = fs::create_dir_all(&d); let id = std::process::id(); let lock = fs::File::create(d.join(format!("{id}.lock"))).ok().filter(|f| f.try_lock().is_ok()); let file = d.join(format!("{id}.volt")); let (tx, rx) = std::sync::mpsc::channel::<Option<Box<Rescued>>>(); let f = file.clone(); let th = std::thread::spawn(move || while let Ok(m) = rx.recv() { match m { Some(r) => { let _ = Rescue::write(&f, &r); } None => { let _ = fs::remove_file(&f); } } }); Rescue { file, lock, tx: Some(tx), th: Some(th) } }
+    pub fn file(&self) -> PathBuf { self.file.clone() }
+    pub fn write(file: &Path, r: &Rescued) -> Result<(), String> { write_atomic(file, &serde_json::to_vec(r).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
+    /// Writes on another thread, in order, so the interface never waits for the disk.
+    pub fn keep(&self, r: Rescued) { if let Some(t) = &self.tx { let _ = t.send(Some(Box::new(r))); } }
+    pub fn clear(&self) { if let Some(t) = &self.tx { let _ = t.send(None); } }
+    /// Call when the app closes normally.
+    pub fn close(&mut self) { self.tx = None; if let Some(t) = self.th.take() { let _ = t.join(); } self.lock = None; let _ = fs::remove_file(&self.file); let _ = fs::remove_file(self.file.with_extension("lock")); }
+    /// Takes over the newest song left behind by a copy of the app that didn't close properly. Older ones become ordinary backups.
+    pub fn found() -> Option<(PathBuf, u64)> {
+        let d = data_dir().join("Rescue"); let mut o: Vec<(std::time::SystemTime, PathBuf)> = vec![]; let me = std::process::id().to_string();
+        for e in fs::read_dir(&d).ok()?.flatten() { let p = e.path(); if p.extension().is_none_or(|x| x != "lock") { continue } let id = p.file_stem()?.to_string_lossy().to_string(); if id == me { continue } if fs::File::open(&p).is_ok_and(|f| f.try_lock().is_err()) { continue } let _ = fs::remove_file(&p); let s = p.with_extension("volt"); if let Ok(t) = fs::metadata(&s).and_then(|m| m.modified()) { o.push((t, s)) } }
+        for e in fs::read_dir(&d).ok()?.flatten() { let p = e.path(); if p.extension().is_some_and(|x| x == "found") { if let Ok(t) = fs::metadata(&p).and_then(|m| m.modified()) { o.push((t, p)) } } }
+        o.sort(); let (t, p) = o.pop()?; for (_, q) in o { if let Ok(r) = rescued(&q) { let _ = backup(&r.project); } let _ = fs::remove_file(q); }
+        let keep = d.join("last.found"); if p != keep { fs::rename(&p, &keep).ok()?; } Some((keep, t.elapsed().map_or(0, |d| d.as_secs())))
+    }
+}
+impl Default for Rescue { fn default() -> Self { Self::new() } }
+impl Drop for Rescue { fn drop(&mut self) { self.close() } }
+pub fn rescued(f: &Path) -> Result<Rescued, String> { if fs::metadata(f).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big".into()) } serde_json::from_slice(&fs::read(f).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
+
 /// Finds .vst3 plugins in the usual folders and the user's own.
 pub fn find_plugins(extra: &[String]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = extra.iter().map(PathBuf::from).chain(bundled()).collect(); if let Some(c) = std::env::var_os("CommonProgramFiles") { dirs.push(PathBuf::from(c).join("VST3")) } if let Some(c) = std::env::var_os("LOCALAPPDATA") { dirs.push(PathBuf::from(c).join("Programs/Common/VST3")) }

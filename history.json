@@ -1,5 +1,22 @@
 [
  {
+  "version": "3.3.0",
+  "date": "2026-12-22",
+  "notes": [
+   "New layout: the song, a clip picker, the beat and the mixer or piano roll all stay in view. Switch between Studio, Write, Mix and Arrange at the top",
+   "New tools for the song: draw, paint, erase, mute, slip, slice and select. Move, copy, repeat or delete many clips at once",
+   "Every clip has a menu: make unique, turn into audio, mute, rename and color. Add markers such as Verse and Hook, and color your tracks",
+   "Loops fit your song's tempo without changing pitch. Loops with a tempo in their name fit as soon as you drop them in. Audio clips also get pitch and fades",
+   "Set the level, pan and pitch of every step under the beat",
+   "Slide notes for gliding 808s, plus paint, chop, arpeggiate, flip, a riff maker, and a way to keep what you just played without recording",
+   "32 mixer tracks, up from 16, and sends, so several tracks can share one reverb",
+   "If Groundloop ever closes unexpectedly, it offers your unsaved song back",
+   "Plugins that run late no longer pull your tracks out of time",
+   "Export as MP3",
+   "64 song tracks, up from 24"
+  ]
+ },
+ {
   "version": "3.2.0",
   "date": "2026-12-22",
   "notes": [

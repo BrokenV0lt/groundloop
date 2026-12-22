@@ -1,3 +1,7 @@
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"
-rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "target-feature=+crt-static"]
+# The C++ library goes inside the app. Otherwise Windows would ask for libstdc++-6.dll, which nobody has.
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "target-feature=+crt-static", "-C", "link-arg=-Wl,--start-group", "-C", "link-arg=-l:libstdc++.a", "-C", "link-arg=-l:libwinpthread.a", "-C", "link-arg=-lgcc", "-C", "link-arg=-lgcc_eh", "-C", "link-arg=-lmingw32", "-C", "link-arg=-lmingwex", "-C", "link-arg=-lmsvcrt", "-C", "link-arg=-lkernel32", "-C", "link-arg=-Wl,--end-group"]
+
+[env]
+CXXSTDLIB_x86_64_pc_windows_gnu = ""

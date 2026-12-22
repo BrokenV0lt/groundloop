@@ -1,6 +1,8 @@
 //! Small DSP building blocks and the built-in effects.
 use crate::model::*;
 pub const CHUNK: usize = 64;
+/// The longest plugin delay that gets evened out, in samples.
+pub const MAX_LAT: usize = 48000;
 pub type Buf = [f32; CHUNK];
 
 /// sin(2*pi*ph) for ph in 0..1, accurate to about 1e-6.
@@ -81,7 +83,9 @@ enum St {
     Phaser { z: [[f32; 6]; 2], fb: [f32; 2], ph: f32 }, Flanger { l: Line, r: Line, ph: f32 }, Trem { ph: f32, g: [f32; 2] }, Gate { env: f32, hold: f32, g: f32 }, Multi { f: [[Svf; 4]; 2], env: [f32; 3] },
     Tape { l: Line, r: Line, ph: [f32; 2], lp: [Svf; 2], rng: u32, drift: f32, pop: f32 }, Stutter { ph: f32, g: f32 }, Ring { ph: f32, lfo: f32 }, Trans { fast: f32, slow: f32, body: f32, g: f32 }, Exc { hp: [Svf; 2], lp: [Svf; 2] },
 }
-pub struct FxRt { pub id: Id, st: St, silent: f32, mix: f32 }
+pub struct FxRt { pub id: Id, st: St, silent: f32, mix: f32, dry: Option<(Line, Line, usize)> }
+/// How many samples late the limiter's output is, because it looks ahead.
+pub fn lim_lat(sr: f32) -> usize { (0.0015 * sr) as usize }
 const RL: [usize; 8] = [1433, 1601, 1867, 2053, 2251, 2399, 2617, 2797];
 
 impl FxRt {
@@ -97,14 +101,16 @@ impl FxRt {
             FxKind::Phaser => St::Phaser { z: [[0.; 6]; 2], fb: [0.; 2], ph: 0. }, FxKind::Flanger => St::Flanger { l: n(0.03), r: n(0.03), ph: 0. }, FxKind::Tremolo => St::Trem { ph: 0., g: [1.; 2] }, FxKind::Gate => St::Gate { env: 0., hold: 0., g: 0. }, FxKind::Multiband => St::Multi { f: Default::default(), env: [0.; 3] },
             FxKind::Tape => St::Tape { l: n(0.04), r: n(0.04), ph: [0.; 2], lp: Default::default(), rng: 991, drift: 0., pop: 0. }, FxKind::Stutter => St::Stutter { ph: 0., g: 1. }, FxKind::Ring => St::Ring { ph: 0., lfo: 0. }, FxKind::Transient => St::Trans { fast: 0., slow: 0., body: 0., g: 1. }, FxKind::Exciter => St::Exc { hp: Default::default(), lp: Default::default() },
         };
-        FxRt { id, st, silent: 0., mix: -1. }
+        // The untouched signal waits as long as the effect does, so mixing the two doesn't sound hollow.
+        let lat = match &st { St::Lim { .. } => lim_lat(sr), St::Plug(Some(p)) => p.latency().min(MAX_LAT), _ => 0 };
+        FxRt { id, st, silent: 0., mix: -1., dry: (lat > 0).then(|| (Line::new(lat + 8), Line::new(lat + 8), lat)) }
     }
     /// Processes one chunk in place. Effects rest once both input and tail are silent.
     pub fn run(&mut self, l: &mut [f32], r: &mut [f32], fx: &Fx, p: &[f32; FN], mix: f32, c: &FxCtx, rest: bool) {
         let n = l.len(); let sr = c.sr;
         let loud = l.iter().chain(r.iter()).any(|x| x.abs() > 2e-5);
         if loud { self.silent = 0. } else if rest && self.silent > 6.5 && fx.kind != FxKind::Plugin { return }
-        let (mut dl, mut dr) = ([0f32; CHUNK], [0f32; CHUNK]); dl[..n].copy_from_slice(l); dr[..n].copy_from_slice(r);
+        let (mut dl, mut dr) = ([0f32; CHUNK], [0f32; CHUNK]); dl[..n].copy_from_slice(l); dr[..n].copy_from_slice(r); if let Some((a, b, d)) = &mut self.dry { for i in 0..n { a.push(dl[i]); b.push(dr[i]); dl[i] = a.at(*d); dr[i] = b.at(*d) } }
         match &mut self.st {
             St::Eq { s, last, c } => {
                 if last != p { *last = *p; *c = eq_bands(p, sr) }
@@ -147,7 +153,7 @@ impl FxRt {
             }
             St::Cho { l: a, r: b, ph } => { let dp = p[1] * 0.006 * sr; let base = 0.011 * sr; for i in 0..n { *ph = wrap(*ph + p[0] / sr); a.push(l[i]); b.push(r[i]); l[i] = a.frac(base + dp * fsin(*ph)); r[i] = b.frac(base + dp * fsin(wrap(*ph + 0.25))) } }
             St::Lim { l: a, r: b, g } => {
-                let (gi, ce) = (db(p[0]), db(p[1])); let la = (0.0015 * sr) as usize; let at = 1. - (-5. / la as f32).exp(); let re = 1. - (-1. / (p[2] * 0.001 * sr)).exp();
+                let (gi, ce) = (db(p[0]), db(p[1])); let la = lim_lat(sr); let at = 1. - (-5. / la as f32).exp(); let re = 1. - (-1. / (p[2] * 0.001 * sr)).exp();
                 for i in 0..n { let (x, y) = (l[i] * gi, r[i] * gi); let pk = x.abs().max(y.abs()); let want = if pk > ce { ce / pk } else { 1. }; *g += (want - *g) * if want < *g { at } else { re }; a.push(x); b.push(y); l[i] = (a.at(la) * *g).clamp(-ce, ce); r[i] = (b.at(la) * *g).clamp(-ce, ce) }
             }
             St::Pump { ph, g } => {
@@ -186,7 +192,7 @@ impl FxRt {
         if self.mix < 0. { self.mix = mix } let m0 = self.mix; let dm = (mix - m0) / n as f32; self.mix = mix;
         if m0 < 1. || mix < 1. { for i in 0..n { let m = m0 + dm * i as f32; l[i] = dl[i] + (l[i] - dl[i]) * m; r[i] = dr[i] + (r[i] - dr[i]) * m } }
         if !loud { if l.iter().chain(r.iter()).all(|x| x.abs() < 2e-5) { self.silent += n as f32 / sr } else { self.silent = 0. } }
-        if !l.iter().chain(r.iter()).all(|x| x.is_finite()) { l.fill(0.); r.fill(0.); *self = FxRt { id: self.id, st: std::mem::replace(&mut self.st, St::Comp { env: 0. }), silent: 0., mix }; self.clear() }
+        if !l.iter().chain(r.iter()).all(|x| x.is_finite()) { l.fill(0.); r.fill(0.); *self = FxRt { id: self.id, st: std::mem::replace(&mut self.st, St::Comp { env: 0. }), silent: 0., mix, dry: self.dry.take() }; self.clear() }
     }
     fn clear(&mut self) { match &mut self.st { St::Eq { s, .. } => *s = Default::default(), St::Comp { env } => *env = 0., St::Dist { f, .. } | St::Filt { f, .. } => *f = Default::default(), St::Delay { l, r, f, .. } => { l.b.fill(0.); r.b.fill(0.); *f = [0.; 2] } St::Rev { pre, ap, d, lp, hp } => { pre.b.fill(0.); ap.iter_mut().chain(d.iter_mut()).for_each(|x| x.b.fill(0.)); *lp = [0.; 8]; *hp = [0.; 2] } St::Cho { l, r, .. } | St::Lim { l, r, .. } => { l.b.fill(0.); r.b.fill(0.) } St::Stereo { lp } => *lp = 0., St::Phaser { z, fb, .. } => { *z = [[0.; 6]; 2]; *fb = [0.; 2] } St::Flanger { l, r, .. } | St::Tape { l, r, .. } => { l.b.fill(0.); r.b.fill(0.) } St::Multi { f, env } => { *f = Default::default(); *env = [0.; 3] } St::Exc { hp, lp } => { *hp = Default::default(); *lp = Default::default() } St::Gate { env, .. } => *env = 0., St::Trans { fast, slow, body, g } => { *fast = 0.; *slow = 0.; *body = 0.; *g = 1. } _ => {} } }
 }

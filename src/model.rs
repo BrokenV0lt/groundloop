@@ -7,11 +7,11 @@ pub type Id = u64;
 /// Colors are 0 to 23 for the built-in set, or 0x01RRGGBB for a custom one.
 pub const COLORS: u32 = 24;
 pub fn color_ok(c: u32) -> u32 { if (0x0100_0000..0x0200_0000).contains(&c) { c } else { c % COLORS } }
-pub const INSERTS: usize = 17; // 0 is the master
+pub const INSERTS: usize = 33; // 0 is the master
 pub const PN: usize = 28;
 pub const FN: usize = 12;
 pub const MAX_CH: usize = 200;
-pub const PL_TRACKS: usize = 24;
+pub const PL_TRACKS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Unit { Pct, St, Ct, Hz, Sec, Ms, Db, Num, Int, X, Steps, Pan, Choice(&'static [&'static str]) }
@@ -71,7 +71,7 @@ impl Inst {
 pub enum FxKind { Eq, Compressor, Distortion, Filter, Delay, Reverb, Chorus, Limiter, Pump, Stereo, Plugin, Phaser, Flanger, Tremolo, Gate, Multiband, Tape, Stutter, Ring, Transient, Exciter }
 pub static FX_ALL: [FxKind; 20] = [FxKind::Eq, FxKind::Compressor, FxKind::Distortion, FxKind::Filter, FxKind::Delay, FxKind::Reverb, FxKind::Chorus, FxKind::Limiter, FxKind::Pump, FxKind::Stereo, FxKind::Phaser, FxKind::Flanger, FxKind::Tremolo, FxKind::Gate, FxKind::Multiband, FxKind::Tape, FxKind::Stutter, FxKind::Ring, FxKind::Transient, FxKind::Exciter];
 static F_EQ: [Spec; 8] = [l("Low freq", 30., 600., 110., Hz), s("Low", -18., 18., 0., Db), l("Mid freq", 150., 8000., 1000., Hz), s("Mid", -18., 18., 0., Db), l("Mid width", 0.2, 8., 0.9, Num), l("High freq", 1500., 16000., 6000., Hz), s("High", -18., 18., 0., Db), l("Low cut", 10., 1000., 10., Hz)];
-static F_COMP: [Spec; 6] = [s("Threshold", -60., 0., -18., Db), l("Ratio", 1., 20., 4., X), l("Attack", 0.1, 200., 5., Ms), l("Release", 5., 1500., 120., Ms), s("Gain", 0., 24., 0., Db), s("Listen to", 0., 16., 0., Int)];
+static F_COMP: [Spec; 6] = [s("Threshold", -60., 0., -18., Db), l("Ratio", 1., 20., 4., X), l("Attack", 0.1, 200., 5., Ms), l("Release", 5., 1500., 120., Ms), s("Gain", 0., 24., 0., Db), s("Listen to", 0., 32., 0., Int)];
 static F_DIST: [Spec; 3] = [s("Drive", 0., 1., 0.3, Pct), l("Tone", 300., 19000., 12000., Hz), s("Type", 0., 3., 0., Choice(&["Warm", "Hard", "Fold", "Crush"]))];
 static F_FILT: [Spec; 5] = [l("Cutoff", 40., 19000., 2000., Hz), s("Reso", 0., 1., 0.2, Pct), s("Type", 0., 2., 0., Choice(&["Low", "Band", "High"])), l("LFO rate", 0.05, 20., 1., Hz), s("LFO", 0., 1., 0., Pct)];
 static F_DELAY: [Spec; 4] = [s("Time", 0.5, 16., 3., Steps), s("Feedback", 0., 0.95, 0.4, Pct), l("Tone", 300., 18000., 5000., Hz), s("Ping-pong", 0., 1., 1., Choice(&["Off", "On"]))];
@@ -103,21 +103,35 @@ pub struct PluginRef { pub path: String, pub cid: String, pub name: String, #[se
 pub struct Fx { pub id: Id, pub kind: FxKind, pub on: bool, pub mix: f32, pub p: [f32; FN], #[serde(default)] pub plugin: Option<PluginRef> }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Insert { pub name: String, pub vol: f32, pub pan: f32, pub mute: bool, pub solo: bool, pub out: u8, pub fx: Vec<Fx>, #[serde(default)] pub color: Option<u32> }
+pub struct Insert { pub name: String, pub vol: f32, pub pan: f32, pub mute: bool, pub solo: bool, pub out: u8, pub fx: Vec<Fx>, #[serde(default)] pub color: Option<u32>, /// Copies of this track sent to later tracks, with their level.
+    #[serde(default)] pub sends: Vec<(u8, f32)> }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Channel { pub id: Id, pub name: String, pub color: u32, pub inst: Inst, pub p: [f32; PN], pub sample: Option<Id>, pub vol: f32, pub pan: f32, pub mute: bool, pub solo: bool, pub insert: u8, #[serde(default)] pub plugin: Option<PluginRef> }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Note { pub s: f32, pub l: f32, pub p: u8, pub v: f32 }
+pub struct Note { pub s: f32, pub l: f32, pub p: u8, pub v: f32, #[serde(default, skip_serializing_if = "zero")] pub pan: f32, /// Bends the notes already sounding to this pitch instead of starting a new one.
+    #[serde(default, skip_serializing_if = "off")] pub slide: bool }
+fn zero(x: &f32) -> bool { *x == 0. } fn off(x: &bool) -> bool { !*x }
+pub const NOTE: Note = Note { s: 0., l: 1., p: 60, v: 0.8, pan: 0., slide: false };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pattern { pub id: Id, pub name: String, pub len: u32, pub color: u32, pub notes: BTreeMap<Id, Vec<Note>> }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-pub enum ClipKind { Pattern(Id), Audio { smp: Id, offset: f32, gain: f32, insert: u8 }, Auto(Id) }
+pub enum ClipKind { Pattern(Id), Audio { smp: Id, offset: f32, gain: f32, insert: u8, #[serde(default)] x: ClipFx }, Auto(Id) }
+/// Extras for an audio clip. `fit` is the loop's own tempo when it follows the song, or 0. Fades are in steps.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)] #[serde(default)] pub struct ClipFx { pub fit: f32, pub pitch: f32, pub fin: f32, pub fout: f32 }
+impl ClipFx {
+    /// How much longer the audio plays than the file.
+    pub fn ratio(&self, bpm: f32) -> f32 { if self.fit > 0. { (self.fit / bpm).clamp(0.25, 4.) } else { 1. } }
+    /// The id of the stretched copy this clip plays, or None when it plays the file as it is.
+    pub fn key(&self, smp: Id, bpm: f32) -> Option<Id> { let r = self.ratio(bpm); if (r - 1.).abs() < 5e-4 && self.pitch.abs() < 0.005 { return None } let mut h = 0xcbf2_9ce4_8422_2325u64; for b in smp.to_le_bytes().into_iter().chain(r.to_bits().to_le_bytes()).chain(self.pitch.to_bits().to_le_bytes()) { h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3) } Some((h | 1 << 63) & !1) }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Clip { pub id: Id, pub track: usize, pub start: f32, pub len: f32, pub kind: ClipKind }
+pub struct Clip { pub id: Id, pub track: usize, pub start: f32, pub len: f32, pub kind: ClipKind, /// Steps skipped at the start of a pattern or automation clip.
+    #[serde(default, skip_serializing_if = "zero")] pub off: f32, #[serde(default, skip_serializing_if = "off")] pub mute: bool }
+pub const CLIP: Clip = Clip { id: 0, track: 0, start: 0., len: 16., kind: ClipKind::Pattern(0), off: 0., mute: false };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Target { Tempo, InsertVol(u8), InsertPan(u8), ChanVol(Id), ChanPan(Id), ChanParam(Id, u8), FxMix(u8, Id), FxParam(u8, Id, u8) }
@@ -139,15 +153,15 @@ pub struct SampleRef { pub id: Id, pub name: String, pub path: String, #[serde(d
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub v: u32, pub name: String, pub bpm: f32, pub swing: f32, pub channels: Vec<Channel>, pub patterns: Vec<Arc<Pattern>>, pub clips: Vec<Clip>, pub track_names: Vec<String>, pub track_mute: Vec<bool>,
-    pub mixer: Vec<Insert>, pub autos: Vec<Arc<Auto>>, pub samples: Vec<SampleRef>, pub cur: Id, pub next: Id, pub loop_on: bool, pub loop_a: f32, pub loop_b: f32,
+    pub mixer: Vec<Insert>, pub autos: Vec<Arc<Auto>>, pub samples: Vec<SampleRef>, pub cur: Id, pub next: Id, pub loop_on: bool, pub loop_a: f32, pub loop_b: f32, #[serde(default)] pub markers: Vec<(f32, String)>, #[serde(default)] pub track_color: Vec<Option<u32>>,
 }
 
 impl Project {
     pub fn new(name: &str, bpm: f32) -> Self {
-        let mut p = Project { v: 2, name: name.into(), bpm, swing: 0., channels: vec![], patterns: vec![], clips: vec![], track_names: vec![], track_mute: vec![], mixer: vec![], autos: vec![], samples: vec![], cur: 0, next: 1, loop_on: false, loop_a: 0., loop_b: 64. };
+        let mut p = Project { v: 2, name: name.into(), bpm, swing: 0., channels: vec![], patterns: vec![], clips: vec![], track_names: vec![], track_mute: vec![], mixer: vec![], autos: vec![], samples: vec![], cur: 0, next: 1, loop_on: false, loop_a: 0., loop_b: 64., markers: vec![], track_color: vec![None; PL_TRACKS] };
         p.track_names = (1..=PL_TRACKS).map(|i| format!("Track {i}")).collect();
         p.track_mute = vec![false; PL_TRACKS];
-        p.mixer = (0..INSERTS).map(|i| Insert { name: if i == 0 { "Master".into() } else { format!("Insert {i}") }, vol: 0.8, pan: 0., mute: false, solo: false, out: 0, fx: vec![], color: None }).collect();
+        p.mixer = (0..INSERTS).map(|i| Insert { name: if i == 0 { "Master".into() } else { format!("Insert {i}") }, vol: 0.8, pan: 0., mute: false, solo: false, out: 0, fx: vec![], color: None, sends: vec![] }).collect();
         let lim = p.new_fx(FxKind::Limiter); p.mixer[0].fx.push(lim);
         let id = p.id(); p.patterns.push(Arc::new(Pattern { id, name: "Pattern 1".into(), len: 16, color: 0, notes: BTreeMap::new() })); p.cur = id;
         p
@@ -186,15 +200,15 @@ impl Project {
         for c in &mut self.channels { cut(&mut c.name); c.color = color_ok(c.color); c.vol = f(c.vol, 0., 1.25, 0.8); c.pan = f(c.pan, -1., 1., 0.); c.insert = c.insert.min(INSERTS as u8 - 1); for (i, s) in c.inst.specs().iter().enumerate() { c.p[i] = s.clean(c.p[i]) } }
         if self.patterns.is_empty() { return Err("The project has no patterns.".into()) }
         for p in &mut self.patterns { let p = Arc::make_mut(p); cut(&mut p.name); p.color = color_ok(p.color); p.len = p.len.clamp(1, 512); let len = p.len as f32;
-            for n in p.notes.values_mut() { n.truncate(8000); for n in n.iter_mut() { n.s = f(n.s, 0., len - 0.125, 0.); n.l = f(n.l, 0.125, 512., 1.); n.p = n.p.min(127); n.v = f(n.v, 0.02, 1., 0.8) } } }
+            for n in p.notes.values_mut() { n.truncate(8000); for n in n.iter_mut() { n.s = f(n.s, 0., len - 0.125, 0.); n.l = f(n.l, 0.125, 512., 1.); n.p = n.p.min(127); n.v = f(n.v, 0.02, 1., 0.8); n.pan = f(n.pan, -1., 1., 0.) } } }
         for a in &mut self.autos { let a = Arc::make_mut(a); cut(&mut a.name); a.color = color_ok(a.color); a.pts.truncate(2000); for p in &mut a.pts { p.0 = f(p.0, 0., 8192., 0.); p.1 = f(p.1, 0., 1., 0.5) } a.pts.sort_by(|a, b| a.0.total_cmp(&b.0)); }
         let (pi, ai, si): (Vec<Id>, Vec<Id>, Vec<Id>) = (self.patterns.iter().map(|p| p.id).collect(), self.autos.iter().map(|p| p.id).collect(), self.samples.iter().map(|p| p.id).collect());
         self.clips.retain(|c| match c.kind { ClipKind::Pattern(i) => pi.contains(&i), ClipKind::Auto(i) => ai.contains(&i), ClipKind::Audio { smp, .. } => si.contains(&smp) });
-        for c in &mut self.clips { c.track = c.track.min(PL_TRACKS - 1); c.start = f(c.start, 0., 16384., 0.); c.len = f(c.len, 0.25, 8192., 16.); if let ClipKind::Audio { offset, gain, insert, .. } = &mut c.kind { *offset = f(*offset, 0., 36000., 0.); *gain = f(*gain, 0., 4., 1.); *insert = (*insert).min(INSERTS as u8 - 1) } }
+        for c in &mut self.clips { c.track = c.track.min(PL_TRACKS - 1); c.start = f(c.start, 0., 16384., 0.); c.len = f(c.len, 0.25, 8192., 16.); c.off = f(c.off, 0., 8192., 0.); if let ClipKind::Audio { offset, gain, insert, x, .. } = &mut c.kind { x.fit = f(x.fit, 0., 300., 0.); if x.fit < 30. { x.fit = 0. } x.pitch = f(x.pitch, -24., 24., 0.); x.fin = f(x.fin, 0., 8192., 0.); x.fout = f(x.fout, 0., 8192., 0.); *offset = f(*offset, 0., 36000., 0.); *gain = f(*gain, 0., 4., 1.); *insert = (*insert).min(INSERTS as u8 - 1) } }
         let base = Project::new("x", 120.); self.mixer.truncate(INSERTS); while self.mixer.len() < INSERTS { self.mixer.push(base.mixer[self.mixer.len()].clone()) }
-        for x in &mut self.samples { x.color = x.color.map(color_ok) } for (i, m) in self.mixer.iter_mut().enumerate() { m.color = m.color.map(color_ok); cut(&mut m.name); m.vol = f(m.vol, 0., 1.25, 0.8); m.pan = f(m.pan, -1., 1., 0.); if m.out as usize <= i || m.out as usize >= INSERTS { m.out = 0 } m.fx.truncate(10);
+        for x in &mut self.samples { x.color = x.color.map(color_ok) } for (i, m) in self.mixer.iter_mut().enumerate() { m.color = m.color.map(color_ok); cut(&mut m.name); m.vol = f(m.vol, 0., 1.25, 0.8); m.pan = f(m.pan, -1., 1., 0.); if m.out as usize <= i || m.out as usize >= INSERTS { m.out = 0 } m.sends.retain(|s| s.0 as usize > i && (s.0 as usize) < INSERTS && i > 0 && s.1.is_finite()); m.sends.truncate(8); for s in &mut m.sends { s.1 = s.1.clamp(0., 1.25) } m.fx.truncate(10);
             for x in &mut m.fx { x.mix = f(x.mix, 0., 1., 1.); for (i, s) in x.kind.specs().iter().enumerate() { x.p[i] = s.clean(x.p[i]) } } }
-        self.track_names.resize(PL_TRACKS, "Track".into()); self.track_names.iter_mut().for_each(cut); self.track_mute.resize(PL_TRACKS, false);
+        self.track_names.truncate(PL_TRACKS); while self.track_names.len() < PL_TRACKS { let n = self.track_names.len() + 1; self.track_names.push(format!("Track {n}")) } self.track_color.resize(PL_TRACKS, None); for c in &mut self.track_color { *c = c.map(color_ok) } self.markers.truncate(200); for m in &mut self.markers { m.0 = f(m.0, 0., 16384., 0.); cut(&mut m.1) } self.markers.sort_by(|a, b| a.0.total_cmp(&b.0)); self.track_names.iter_mut().for_each(cut); self.track_mute.resize(PL_TRACKS, false);
         if !pi.contains(&self.cur) { self.cur = pi[0] }
         self.loop_a = f(self.loop_a, 0., 16384., 0.); self.loop_b = f(self.loop_b, self.loop_a + 1., 16400., self.loop_a + 16.);
         let top = self.channels.iter().map(|c| c.id).chain(pi).chain(ai).chain(si).chain(self.clips.iter().map(|c| c.id)).chain(self.mixer.iter().flat_map(|m| m.fx.iter().map(|f| f.id))).max().unwrap_or(1);

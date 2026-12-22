@@ -7,10 +7,11 @@ A music studio for Windows 10 and 11, written in Rust. Free and open source.
 **[Download](https://brokenv0lt.github.io/groundloop/)** · [Every release](https://github.com/BrokenV0lt/groundloop/releases) · [Privacy](PRIVACY.md) · [Code signing policy](CODE_SIGNING.md)
 
 ## What it does
-- Beat grid, piano roll, a 24-track song view and a 16-track mixer
+- Beat grid with step levels, piano roll with slides, a 64-track song view and a 32-track mixer with sends
+- Loops that follow the tempo without changing pitch
 - 140 built-in sounds, including 46 real instruments and 4 drum kits
 - 20 effects, a synth, a sampler and VST3 plugins, with Surge XT, Dexed and Airwindows included
-- Records microphones and MIDI keyboards; exports WAV, separate tracks and MIDI
+- Records microphones and MIDI keyboards; exports MP3, WAV, separate tracks and MIDI
 - Themes, your own colors, wallpaper and app icons
 
 ## Is the download safe?
@@ -22,7 +23,7 @@ A music studio for Windows 10 and 11, written in Rust. Free and open source.
 ## Build it
 On Ubuntu 24.04 with Rust 1.97:
 ```sh
-sudo apt install mingw-w64 nsis libasound2-dev pkg-config
+sudo apt install mingw-w64 nsis libasound2-dev pkg-config libclang-dev
 rustup target add x86_64-pc-windows-gnu
 cargo test --profile fast
 cargo build --release --target x86_64-pc-windows-gnu
@@ -36,6 +37,6 @@ cd installer && LC_ALL=C.UTF-8 makensis -DVERSION=X.Y.Z setup.nsi
 2. Push to `main`. GitHub sees the new version number, builds, scans and tests it, and publishes it only if everything passes. Installed copies then offer the update.
 
 ## Licenses
-Groundloop is under the [MIT License](LICENSE). The included plugins are separate programs under the GNU GPL version 3; see [where to get their source](installer/Where%20to%20get%20the%20source.txt). Real instruments come from Fluid R3 GM by Frank Wen (MIT). Fonts are Inter and Chakra Petch (SIL OFL 1.1). All notices are in [installer/Licenses.txt](installer/Licenses.txt).
+Groundloop is under the [MIT License](LICENSE). The included plugins are separate programs under the GNU GPL version 3; see [where to get their source](installer/Where%20to%20get%20the%20source.txt). Real instruments come from Fluid R3 GM by Frank Wen (MIT). MP3s are made with LAME (LGPL) and loops are fitted with Signalsmith Stretch (MIT). Fonts are Inter and Chakra Petch (SIL OFL 1.1). All notices are in [installer/Licenses.txt](installer/Licenses.txt).
 
 VST is a trademark of Steinberg Media Technologies GmbH.

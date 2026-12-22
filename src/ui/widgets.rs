@@ -26,6 +26,7 @@ pub fn raw(c: u32) -> u32 { if c >= 0x0100_0000 { c & 0xff_ffff } else { crate::
 pub fn c32(c: u32) -> Color32 { h(c) }
 /// Large surfaces let the wallpaper through a little.
 pub fn pane(c: Color32) -> Color32 { let s = skin().see; if s > 0. { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((1. - s) * 255.) as u8) } else { c } }
+pub fn pane_(c: Color32) -> Color32 { pane(c) }
 pub fn black(a: u8) -> Color32 { Color32::from_black_alpha(if skin().p.light { a / 3 } else { a }) }
 pub fn rad_(n: u8) -> u8 { match skin().corners { 0 => n / 5, 1 => n, _ => ((n as u32 * 8 / 5) as u8).min(26) } }
 /// Works out the palette again and restyles menus and text if anything changed.

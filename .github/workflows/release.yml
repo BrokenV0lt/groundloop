@@ -63,7 +63,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Tools
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 nsis libasound2-dev pkg-config
+          sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 nsis libasound2-dev pkg-config libclang-dev
           rustup toolchain install 1.97.0 --profile minimal --target x86_64-pc-windows-gnu && rustup default 1.97.0
       - name: Tests
         run: cargo test --locked --profile fast
@@ -71,6 +71,8 @@ jobs:
         run: |
           cargo build --locked --release --target x86_64-pc-windows-gnu
           mkdir -p out && cp target/x86_64-pc-windows-gnu/release/groundloop.exe out/Groundloop.exe
+          # Every library the app asks for must be part of Windows itself.
+          if x86_64-w64-mingw32-objdump -p out/Groundloop.exe | grep -iE "DLL Name: *(lib|vcruntime|msvcp)"; then echo "The app needs a file that isn't part of Windows"; exit 1; fi
       - name: Included plugins
         run: tools/plugins.sh
       - name: Is signing set up?

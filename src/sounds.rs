@@ -41,12 +41,12 @@ impl B {
     fn pat(&mut self, name: &str, len: u32, parts: &[Part]) -> Id {
         let id = self.p.id(); let color = (self.p.patterns.len() % COLORS as usize) as u32; let mut pt = Pattern { id, name: name.into(), len, color, notes: Default::default() };
         for (c, part) in parts { let v: Vec<Note> = match part {
-            H(s) => { let b = s.as_bytes(); (0..len as usize).flat_map(|i| match b[i % b.len()] { b'x' => vec![Note { s: i as f32, l: 1., p: 60, v: 0.9 }], b'o' => vec![Note { s: i as f32, l: 1., p: 60, v: 0.5 }], b'r' => (0..2).map(|k| Note { s: i as f32 + k as f32 * 0.5, l: 0.5, p: 60, v: 0.6 + k as f32 * 0.15 }).collect(), _ => vec![] }).collect() }
-            N(n) => n.iter().flat_map(|(s, l, ps, v)| ps.iter().map(move |p| Note { s: *s, l: *l, p: *p, v: *v })).collect() }; pt.notes.insert(self.ch[*c], v); }
+            H(s) => { let b = s.as_bytes(); (0..len as usize).flat_map(|i| match b[i % b.len()] { b'x' => vec![Note { s: i as f32, l: 1., p: 60, v: 0.9, ..NOTE }], b'o' => vec![Note { s: i as f32, l: 1., p: 60, v: 0.5, ..NOTE }], b'r' => (0..2).map(|k| Note { s: i as f32 + k as f32 * 0.5, l: 0.5, p: 60, v: 0.6 + k as f32 * 0.15, ..NOTE }).collect(), _ => vec![] }).collect() }
+            N(n) => n.iter().flat_map(|(s, l, ps, v)| ps.iter().map(move |p| Note { s: *s, l: *l, p: *p, v: *v, ..NOTE })).collect() }; pt.notes.insert(self.ch[*c], v); }
         self.p.patterns.push(Arc::new(pt)); id
     }
     fn fx(&mut self, c: usize, kind: FxKind, mix: f32, set: &[(usize, f32)]) { let mut f = self.p.new_fx(kind); f.mix = mix; for (i, v) in set { f.p[*i] = *v } let t = self.p.channels[c].insert as usize; self.p.mixer[t].fx.push(f) }
-    fn song(mut self, clips: &[(usize, f32, f32, Id)], names: &[&str]) -> Project { for (t, b, l, p) in clips { let id = self.p.id(); self.p.clips.push(Clip { id, track: *t, start: b * 16., len: l * 16., kind: ClipKind::Pattern(*p) }) } for (i, n) in names.iter().enumerate() { self.p.track_names[i] = n.to_string() } self.p.cur = self.p.patterns[0].id; self.p.loop_b = 64.; self.p }
+    fn song(mut self, clips: &[(usize, f32, f32, Id)], names: &[&str]) -> Project { for (t, b, l, p) in clips { let id = self.p.id(); self.p.clips.push(Clip { id, track: *t, start: b * 16., len: l * 16., kind: ClipKind::Pattern(*p), ..CLIP }) } for (i, n) in names.iter().enumerate() { self.p.track_names[i] = n.to_string() } self.p.cur = self.p.patterns[0].id; self.p.loop_b = 64.; self.p }
 }
 pub const TEMPLATES: [&str; 6] = ["Blank", "Basic kit", "Trap", "House", "Lo-fi", "Phonk"];
 /// What the app can open with, besides the starters.
@@ -64,7 +64,7 @@ pub fn template(name: &str) -> Project {
             let up = b.pat("Build up", 32, &[(1, H("x...x...x...x...x.x.x.x.xxxxrrrr")), (7, N(&[(0., 32., &[60], 0.8)]))]);
             let pad_id = b.ch[6]; let aid = b.p.id(); let sp = SYNTH[CU]; b.p.autos.push(Arc::new(Auto { id: aid, name: "Pad cutoff".into(), color: 1, target: Target::ChanParam(pad_id, CU as u8), pts: vec![(0., sp.to01(300.)), (48., sp.to01(700.)), (64., sp.to01(5000.))] }));
             let mut p = b.song(&[(2, 0., 4., me), (3, 2., 2., up), (0, 4., 8., dr), (1, 4., 8., ba), (2, 4., 8., me), (2, 12., 4., me), (3, 14., 2., up), (0, 16., 8., dr), (1, 16., 8., ba), (2, 16., 10., me)], &["Drums", "Bass", "Melody", "Risers", "Automation"]);
-            for s in [0., 12.] { let id = p.id(); p.clips.push(Clip { id, track: 4, start: s * 16., len: 64., kind: ClipKind::Auto(aid) }) } p
+            for s in [0., 12.] { let id = p.id(); p.clips.push(Clip { id, track: 4, start: s * 16., len: 64., kind: ClipKind::Auto(aid), ..CLIP }) } p
         }
         "House" => {
             let mut b = B::new("Warehouse Current", 125., &[("House Kick", 0.95, 0.), ("Clap", 0.65, 0.), ("Closed Hat", 0.5, 0.1), ("Open Hat", 0.55, 0.), ("Analog Bass", 0.8, 0.), ("Chord Stab", 0.7, 0.), ("Air Pad", 0.55, 0.)]);
