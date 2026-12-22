@@ -46,7 +46,7 @@ impl App {
         let mut b = 0.; let mut k = 0; while b < len { for (i, (s, l, a, v)) in idea.iter().enumerate() { let last = i + 1 >= idea.len().saturating_sub(1); let a = if k % 2 == 1 && last { (*a + 1 + (u() * 2.) as usize) % sc.len() } else { *a }; if b + s < len { o.push(Note { s: b + s, l: l.min(phrase - s).min(len - b - s).max(0.25), p: sc[a] as u8, v: *v, ..NOTE }) } } b += phrase; k += 1 } o
     }
     pub(super) fn piano_roll(&mut self, ui: &mut Ui, r: Rect) {
-        let Some(c) = self.chan().cloned() else { text(ui.painter(), r.center(), Align2::CENTER_CENTER, "Add a sound first, then write notes for it here.", f(14.), DIM()); return }; let col = cc(c.color); let t = th(); let pt = self.p.cur_pat().clone(); let len = pt.len as f32;
+        let Some(c) = self.chan().cloned() else { text(ui.painter(), r.center(), Align2::CENTER_CENTER, "Add a sound first, then write notes for it here.", f(14.), DIM()); return }; let t = th(); let pt = self.p.cur_pat().clone(); let len = pt.len as f32;
         // tools
         let mut x = r.left(); let y = r.top(); let mut b = |w: f32| { let q = Rect::from_min_size(pos2(x, y), vec2(w, 32.)); x += w + 6.; q }; let slim = r.width() < 900.; let k = ((r.width() - 110.) / 860.).clamp(0.7, 1.);
         if r.width() > 660. { Popup::menu(&dropdown(ui, b(if slim { 120. } else { 150. * k }), "rc", &c.name)).show(|ui| ScrollArea::vertical().max_height(360.).show(ui, |ui| for q in self.p.channels.clone() { if ui.selectable_label(q.id == c.id, &q.name).clicked() { self.select(q.id) } })); }

@@ -105,6 +105,8 @@ impl FxRt {
         let lat = match &st { St::Lim { .. } => lim_lat(sr), St::Plug(Some(p)) => p.latency().min(MAX_LAT), _ => 0 };
         FxRt { id, st, silent: 0., mix: -1., dry: (lat > 0).then(|| (Line::new(lat + 8), Line::new(lat + 8), lat)) }
     }
+    /// Moves a knob, if this effect is a plugin.
+    pub fn set_param(&mut self, id: u32, v: f64) { if let St::Plug(Some(p)) = &mut self.st { p.set_param(id, v) } }
     /// Processes one chunk in place. Effects rest once both input and tail are silent.
     pub fn run(&mut self, l: &mut [f32], r: &mut [f32], fx: &Fx, p: &[f32; FN], mix: f32, c: &FxCtx, rest: bool) {
         let n = l.len(); let sr = c.sr;

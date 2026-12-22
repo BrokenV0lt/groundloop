@@ -134,7 +134,8 @@ pub struct Clip { pub id: Id, pub track: usize, pub start: f32, pub len: f32, pu
 pub const CLIP: Clip = Clip { id: 0, track: 0, start: 0., len: 16., kind: ClipKind::Pattern(0), off: 0., mute: false };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-pub enum Target { Tempo, InsertVol(u8), InsertPan(u8), ChanVol(Id), ChanPan(Id), ChanParam(Id, u8), FxMix(u8, Id), FxParam(u8, Id, u8) }
+pub enum Target { Tempo, InsertVol(u8), InsertPan(u8), ChanVol(Id), ChanPan(Id), ChanParam(Id, u8), FxMix(u8, Id), FxParam(u8, Id, u8), /// A knob inside a plugin: the sound or effect it belongs to, and the plugin's own number for the knob.
+    PlugParam(Id, u32) }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Auto { pub id: Id, pub name: String, pub color: u32, pub target: Target, pub pts: Vec<(f32, f32)> }
 impl Auto {
@@ -183,12 +184,13 @@ impl Project {
             Target::ChanVol(c) => (vol, ch(c)?.name.clone()), Target::ChanPan(c) => (pan, ch(c)?.name.clone()),
             Target::ChanParam(c, i) => { let c = ch(c)?; (*c.inst.specs().get(i as usize)?, c.name.clone()) }
             Target::FxMix(t, f) => { let m = self.mixer.get(t as usize)?; let f = m.fx.iter().find(|x| x.id == f)?; (Spec { name: "Mix", min: 0., max: 1., def: 1., unit: Unit::Pct, log: false }, format!("{} {}", m.name, f.kind.name())) }
+            Target::PlugParam(id, _) => { let n = self.channels.iter().find(|c| c.id == id).and_then(|c| c.plugin.as_ref()).or_else(|| self.mixer.iter().flat_map(|m| &m.fx).find(|f| f.id == id).and_then(|f| f.plugin.as_ref()))?; (Spec { name: "Knob", min: 0., max: 1., def: 0.5, unit: Unit::Pct, log: false }, n.name.clone()) }
             Target::FxParam(t, f, i) => { let m = self.mixer.get(t as usize)?; let f = m.fx.iter().find(|x| x.id == f)?; (*f.kind.specs().get(i as usize)?, format!("{} {}", m.name, f.kind.name())) }
         })
     }
     pub fn target_value(&self, t: Target) -> f32 {
         let ch = |id: Id| self.channels.iter().find(|c| c.id == id); let fx = |t: u8, f: Id| self.mixer.get(t as usize).and_then(|m| m.fx.iter().find(|x| x.id == f));
-        match t { Target::Tempo => self.bpm, Target::InsertVol(i) => self.mixer[i as usize].vol, Target::InsertPan(i) => self.mixer[i as usize].pan, Target::ChanVol(c) => ch(c).map_or(0.8, |c| c.vol), Target::ChanPan(c) => ch(c).map_or(0., |c| c.pan),
+        match t { Target::PlugParam(..) => 0.5, Target::Tempo => self.bpm, Target::InsertVol(i) => self.mixer[i as usize].vol, Target::InsertPan(i) => self.mixer[i as usize].pan, Target::ChanVol(c) => ch(c).map_or(0.8, |c| c.vol), Target::ChanPan(c) => ch(c).map_or(0., |c| c.pan),
             Target::ChanParam(c, i) => ch(c).map_or(0., |c| c.p[i as usize]), Target::FxMix(t, f) => fx(t, f).map_or(1., |f| f.mix), Target::FxParam(t, f, i) => fx(t, f).map_or(0., |f| f.p[i as usize]) }
     }
     /// Projects can come from other people, so every value is forced into range before use.

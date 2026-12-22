@@ -1,5 +1,15 @@
 [
  {
+  "version": "3.5.0",
+  "date": "2026-12-22",
+  "notes": [
+   "Choose a Projects folder in Settings, Files. Pick a cloud folder and your songs are on every computer you use",
+   "My songs in the project menu lists every song in that folder",
+   "Groundloop warns you if a song is still open on another computer, offers newer versions, and never saves over the other computer's changes without asking",
+   "Plugin knobs can move during the song. Press Automate a knob, or move one in the plugin's window and pick it"
+  ]
+ },
+ {
   "version": "3.4.0",
   "date": "2026-12-22",
   "notes": [

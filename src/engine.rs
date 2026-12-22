@@ -162,7 +162,8 @@ impl Engine {
         for i in 0..self.nch { let c = &p.channels[i]; self.ch[i].p = c.p; self.ch[i].vol = c.vol; self.ch[i].pan = c.pan }
         for c in &p.clips { if c.mute { continue } if let ClipKind::Auto(id) = c.kind { if pos >= c.start as f64 && pos < (c.start + c.len) as f64 && !p.track_mute[c.track] { if let Some(a) = p.autos.iter().find(|a| a.id == id) {
             let x = a.at((pos - c.start as f64) as f32 + c.off); match a.target { Target::Tempo => self.bpm = 40. + 200. * x, Target::ChanVol(i) => if let Some(i) = self.ci(i) { self.ch[i].vol = x * 1.25 }, Target::ChanPan(i) => if let Some(i) = self.ci(i) { self.ch[i].pan = x * 2. - 1. },
-                Target::ChanParam(i, k) => if let Some(i) = self.ci(i) { if let Some(s) = self.ch[i].inst.specs().get(k as usize) { self.ch[i].p[k as usize] = s.from01(x) } }, _ => {} }
+                Target::ChanParam(i, k) => if let Some(i) = self.ci(i) { if let Some(s) = self.ch[i].inst.specs().get(k as usize) { self.ch[i].p[k as usize] = s.from01(x) } },
+                Target::PlugParam(id, k) => { if let Some(q) = self.plugs.iter_mut().find(|q| q.id == id) { if let Rt::Vst(v) = &mut q.rt { v.set_param(k, x as f64) } } else if let Some(f) = self.fx.iter_mut().find(|f| f.id == id) { f.set_param(k, x as f64) } } _ => {} }
         } } } }
     }
     /// Value of an automated mixer control right now, if a clip is driving it.

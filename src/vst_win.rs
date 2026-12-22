@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::{dsp::*, vst::{PEvent, PlugInfo}};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use std::{cell::{Cell, RefCell, UnsafeCell}, collections::HashMap, ffi::{c_void, CStr}, path::Path, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex}};
+use std::{cell::{Cell, RefCell, UnsafeCell}, collections::HashMap, ffi::{c_void, CStr}, path::Path, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, Mutex, OnceLock}};
 use vst3::{Class, ComPtr, ComWrapper, Interface, Steinberg::{Vst::{Event_::EventTypes_::*, *}, *}};
 use windows_sys::Win32::{Foundation::*, System::LibraryLoader::*, UI::WindowsAndMessaging::*};
 
@@ -46,11 +46,11 @@ impl IHostApplicationTrait for HostApp {
         else if c == IAttributeList_iid { *obj = ComWrapper::new(Attrs::default()).to_com_ptr::<IAttributeList>().unwrap().into_raw() as _; kResultOk } else { *obj = null_mut(); kNoInterface }
     }
 }
-struct Handler { tx: Mutex<rtrb::Producer<(u32, f64)>>, dirty: Arc<AtomicBool> }
+struct Handler { tx: Mutex<rtrb::Producer<(u32, f64)>>, dirty: Arc<AtomicBool>, last: Arc<AtomicU64> }
 impl Class for Handler { type Interfaces = (IComponentHandler,); }
 impl IComponentHandlerTrait for Handler {
     unsafe fn beginEdit(&self, _: u32) -> tresult { kResultOk }
-    unsafe fn performEdit(&self, id: u32, v: f64) -> tresult { if let Ok(mut t) = self.tx.lock() { let _ = t.push((id, v)); } self.dirty.store(true, Relaxed); kResultOk }
+    unsafe fn performEdit(&self, id: u32, v: f64) -> tresult { if let Ok(mut t) = self.tx.lock() { let _ = t.push((id, v)); } self.last.store(id as u64 + 1, Relaxed); self.dirty.store(true, Relaxed); kResultOk }
     unsafe fn endEdit(&self, _: u32) -> tresult { kResultOk }
     unsafe fn restartComponent(&self, _: i32) -> tresult { kResultOk }
 }
@@ -88,9 +88,9 @@ struct Inner { comp: ComPtr<IComponent>, proc_: ComPtr<IAudioProcessor>, ctl: Op
 unsafe impl Send for Inner {} unsafe impl Sync for Inner {}
 impl Drop for Inner { fn drop(&mut self) { unsafe { self.proc_.setProcessing(0); self.comp.setActive(0); if let Some((a, b)) = &self.links { a.disconnect(b.as_ptr()); b.disconnect(a.as_ptr()); } if let Some(c) = &self.ctl { c.setComponentHandler(null_mut()); if self.separate { c.terminate(); } } self.comp.terminate(); } } }
 
-pub struct PluginRt { ptrs: Vec<Vec<*mut f32>>, ins: Vec<AudioBusBuffers>, outs: Vec<AudioBusBuffers>, _bufs: Vec<Vec<f32>>, ev: ComWrapper<EvList>, evp: ComPtr<IEventList>, ev2: ComPtr<IEventList>, ch: ComWrapper<Changes>, chp: ComPtr<IParameterChanges>, out: ComWrapper<Changes>, outp: ComPtr<IParameterChanges>, rx: rtrb::Consumer<(u32, f64)>, cx: ProcessContext, t: i64, inner: Arc<Inner> }
+pub struct PluginRt { ptrs: Vec<Vec<*mut f32>>, ins: Vec<AudioBusBuffers>, outs: Vec<AudioBusBuffers>, _bufs: Vec<Vec<f32>>, ev: ComWrapper<EvList>, evp: ComPtr<IEventList>, ev2: ComPtr<IEventList>, ch: ComWrapper<Changes>, chp: ComPtr<IParameterChanges>, out: ComWrapper<Changes>, outp: ComPtr<IParameterChanges>, rx: rtrb::Consumer<(u32, f64)>, cx: ProcessContext, t: i64, inner: Arc<Inner>, auto: Vec<(u32, f64, bool)> }
 unsafe impl Send for PluginRt {}
-pub struct Host { inner: Arc<Inner>, view: Option<(ComPtr<IPlugView>, HWND, ComWrapper<Frame>)>, dirty: Arc<AtomicBool>, stuck: bool }
+pub struct Host { inner: Arc<Inner>, view: Option<(ComPtr<IPlugView>, HWND, ComWrapper<Frame>)>, dirty: Arc<AtomicBool>, stuck: bool, last: Arc<AtomicU64>, list: OnceLock<Vec<(u32, String)>>, shown: RefCell<HashMap<u32, f64>> }
 
 unsafe fn factory(path: &str) -> Result<ComPtr<IPluginFactory>, String> {
     let w: Vec<u16> = path.encode_utf16().chain([0]).collect(); let h = LoadLibraryExW(w.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH); if h.is_null() { return Err(format!("Windows couldn't load the plugin (error {}).", GetLastError())) }
@@ -98,6 +98,7 @@ unsafe fn factory(path: &str) -> Result<ComPtr<IPluginFactory>, String> {
     let f = GetProcAddress(h, c"GetPluginFactory".as_ptr() as _).ok_or("That file isn't a VST3 plugin.")?; let f: extern "system" fn() -> *mut IPluginFactory = std::mem::transmute(f); ComPtr::from_raw(f()).ok_or_else(|| "The plugin didn't start.".into())
 }
 fn text(c: &[i8]) -> String { let b: Vec<u8> = c.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect(); String::from_utf8_lossy(&b).trim().to_string() }
+fn wide(s: &String128) -> String { let v: Vec<u16> = s.iter().take_while(|c| **c != 0).map(|c| *c as u16).collect(); String::from_utf16_lossy(&v).trim().chars().take(60).collect() }
 fn hex(c: &TUID) -> String { c.iter().map(|b| format!("{:02x}", *b as u8)).collect() }
 fn unhex(s: &str) -> Option<TUID> { if s.len() != 32 || !s.is_ascii() { return None } let mut t: TUID = [0; 16]; for i in 0..16 { t[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()? as _ } Some(t) }
 
@@ -116,8 +117,8 @@ impl Host {
         let mut o: *mut c_void = null_mut(); f.createInstance(cid.as_ptr() as _, IComponent::IID.as_ptr() as _, &mut o); let comp = ComPtr::from_raw(o as *mut IComponent).ok_or("The plugin couldn't be created.")?; if comp.initialize(fu) != kResultOk { return Err("The plugin couldn't start.".into()) }
         let proc_ = comp.cast::<IAudioProcessor>().ok_or("The plugin has no audio.")?;
         let mut separate = false; let mut ctl = comp.cast::<IEditController>(); if ctl.is_none() { let mut c: TUID = [0; 16]; if comp.getControllerClassId(&mut c) == kResultOk { let mut o: *mut c_void = null_mut(); f.createInstance(c.as_ptr() as _, IEditController::IID.as_ptr() as _, &mut o); if let Some(c) = ComPtr::from_raw(o as *mut IEditController) { if c.initialize(fu) == kResultOk { ctl = Some(c); separate = true } } } }
-        let (tx, rx) = rtrb::RingBuffer::new(2048); let dirty = Arc::new(AtomicBool::new(false)); let mut handler = None; let mut links = None;
-        if let Some(c) = &ctl { let h = ComWrapper::new(Handler { tx: Mutex::new(tx), dirty: dirty.clone() }).to_com_ptr::<IComponentHandler>().unwrap(); c.setComponentHandler(h.as_ptr()); handler = Some(h); if separate { if let (Some(a), Some(b)) = (comp.cast::<IConnectionPoint>(), c.cast::<IConnectionPoint>()) { a.connect(b.as_ptr()); b.connect(a.as_ptr()); links = Some((a, b)) } } }
+        let (tx, rx) = rtrb::RingBuffer::new(2048); let dirty = Arc::new(AtomicBool::new(false)); let last = Arc::new(AtomicU64::new(0)); let mut handler = None; let mut links = None;
+        if let Some(c) = &ctl { let h = ComWrapper::new(Handler { tx: Mutex::new(tx), dirty: dirty.clone(), last: last.clone() }).to_com_ptr::<IComponentHandler>().unwrap(); c.setComponentHandler(h.as_ptr()); handler = Some(h); if separate { if let (Some(a), Some(b)) = (comp.cast::<IConnectionPoint>(), c.cast::<IConnectionPoint>()) { a.connect(b.as_ptr()); b.connect(a.as_ptr()); links = Some((a, b)) } } }
         if let Some((a, b)) = state.split_once('|') { if let (Ok(a), Ok(b)) = (B64.decode(a), B64.decode(b)) { if !a.is_empty() { let s = stream(a.clone()).to_com_ptr::<IBStream>().unwrap(); comp.setState(s.as_ptr()); if let Some(c) = &ctl { let s = stream(a).to_com_ptr::<IBStream>().unwrap(); c.setComponentState(s.as_ptr()); if !b.is_empty() { let s = stream(b).to_com_ptr::<IBStream>().unwrap(); c.setState(s.as_ptr()); } } } } }
         else if let Some(c) = &ctl { let s = stream(vec![]); let p = s.to_com_ptr::<IBStream>().unwrap(); if comp.getState(p.as_ptr()) == kResultOk { s.p.set(0); c.setComponentState(p.as_ptr()); } }
         let (au, ev, di, dout) = (MediaTypes_::kAudio as i32, MediaTypes_::kEvent as i32, BusDirections_::kInput as i32, BusDirections_::kOutput as i32);
@@ -127,8 +128,8 @@ impl Host {
         let ins = mk(di, ni); let outs = mk(dout, no); if comp.getBusCount(ev as _, di as _) > 0 { comp.activateBus(ev as _, di as _, 0, 1); }
         comp.setActive(1); proc_.setProcessing(1); let inner = Arc::new(Inner { comp, proc_, ctl, separate, links, _app: app, _handler: handler });
         let evl = ComWrapper::new(EvList { ev: UnsafeCell::new(Vec::with_capacity(256)) }); let ev2 = ComWrapper::new(EvList { ev: UnsafeCell::new(vec![]) }); let (c1, c2) = (changes(), changes());
-        let rt = PluginRt { ptrs, ins, outs, _bufs: bufs, evp: evl.to_com_ptr().unwrap(), ev: evl, ev2: ev2.to_com_ptr().unwrap(), chp: c1.to_com_ptr().unwrap(), ch: c1, outp: c2.to_com_ptr().unwrap(), out: c2, rx, cx: std::mem::zeroed(), t: 0, inner: inner.clone() };
-        Ok((Host { inner, view: None, dirty, stuck: path.to_lowercase().contains("airwindows") }, Box::new(rt)))
+        let rt = PluginRt { ptrs, ins, outs, _bufs: bufs, evp: evl.to_com_ptr().unwrap(), ev: evl, ev2: ev2.to_com_ptr().unwrap(), chp: c1.to_com_ptr().unwrap(), ch: c1, outp: c2.to_com_ptr().unwrap(), out: c2, rx, cx: std::mem::zeroed(), t: 0, inner: inner.clone(), auto: Vec::with_capacity(128) };
+        Ok((Host { inner, view: None, dirty, stuck: path.to_lowercase().contains("airwindows"), last, list: OnceLock::new(), shown: Default::default() }, Box::new(rt)))
     } }
     /// How many samples late this plugin's output is.
     pub fn latency(&self) -> usize { unsafe { self.inner.proc_.getLatencySamples() as usize } }
@@ -136,6 +137,16 @@ impl Host {
         let get = |f: &dyn Fn(*mut IBStream) -> tresult| { let s = stream(vec![]); let p = s.to_com_ptr::<IBStream>().unwrap(); if f(p.as_ptr()) == kResultOk { B64.encode(&*s.d.borrow()) } else { String::new() } };
         format!("{}|{}", get(&|s| self.inner.comp.getState(s)), self.inner.ctl.as_ref().map(|c| get(&|s| c.getState(s))).unwrap_or_default())
     } }
+    /// The knobs this plugin lets others move: its number for each, and the name.
+    pub fn params(&self) -> &[(u32, String)] { self.list.get_or_init(|| unsafe {
+        let Some(c) = &self.inner.ctl else { return vec![] }; let mut o = vec![]; for i in 0..c.getParameterCount().clamp(0, 20000) { let mut p: ParameterInfo = std::mem::zeroed(); if c.getParameterInfo(i, &mut p) != kResultOk || p.flags & 1 == 0 || p.flags & (2 | 16) != 0 { continue } let n = wide(&p.title); if !n.is_empty() { o.push((p.id, n)) } } o
+    }) }
+    pub fn value(&self, id: u32) -> f64 { self.inner.ctl.as_ref().map_or(0.5, |c| unsafe { c.getParamNormalized(id) }).clamp(0., 1.) }
+    /// A knob's position the way the plugin writes it, such as "440 Hz".
+    pub fn show(&self, id: u32, v: f64) -> Option<String> { let c = self.inner.ctl.as_ref()?; let mut s: String128 = [0; 128]; if unsafe { c.getParamStringByValue(id, v, &mut s) } != kResultOk { return None } Some(wide(&s)).filter(|s| !s.is_empty()) }
+    /// Moves the knob in the plugin's window to match the song. The sound itself is moved by the engine.
+    pub fn follow(&self, id: u32, v: f64) { if self.shown.borrow().get(&id).is_some_and(|o| (o - v).abs() < 1e-3) { return } self.shown.borrow_mut().insert(id, v); if let Some(c) = &self.inner.ctl { unsafe { c.setParamNormalized(id, v); } } }
+    pub fn last_moved(&self) -> Option<u32> { match self.last.load(Relaxed) { 0 => None, n => Some((n - 1) as u32) } }
     pub fn take_dirty(&self) -> bool { self.dirty.swap(false, Relaxed) }
     pub fn is_open(&self) -> bool { self.view.is_some() }
     /// Opens the plugin's own window, or brings it to the front.
@@ -165,12 +176,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 }
 
 impl PluginRt {
+    /// Moves a knob from the audio thread. Only real changes are passed on.
+    pub fn set_param(&mut self, id: u32, v: f64) { let v = v.clamp(0., 1.); match self.auto.iter_mut().find(|a| a.0 == id) { Some(a) => if (a.1 - v).abs() > 1e-6 { a.1 = v; a.2 = true }, None => if self.auto.len() < self.auto.capacity() { self.auto.push((id, v, true)) } } }
     pub fn latency(&self) -> usize { unsafe { self.inner.proc_.getLatencySamples() as usize } }
     /// Runs on the audio thread. Effects read and replace (l, r); instruments ignore what comes in.
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], events: &[PEvent], c: &FxCtx) { unsafe {
         let n = l.len(); let evs = &mut *self.ev.ev.get(); evs.clear();
         for e in events { let f = if e.on { Event__type0 { noteOn: NoteOnEvent { channel: 0, pitch: e.pitch as i16, tuning: 0., velocity: e.vel, length: 0, noteId: -1 } } } else { Event__type0 { noteOff: NoteOffEvent { channel: 0, pitch: e.pitch as i16, velocity: 0., noteId: -1, tuning: 0. } } }; if evs.len() < evs.capacity() { evs.push(Event { busIndex: 0, sampleOffset: (e.at as i32).min(n as i32 - 1), ppqPosition: 0., flags: 0, r#type: if e.on { kNoteOnEvent } else { kNoteOffEvent } as u16, __field0: f }) } }
         self.ch.n.set(0); while self.ch.n.get() < 128 { let Ok((id, v)) = self.rx.pop() else { break }; let k = (0..self.ch.n.get()).find(|k| self.ch.q[*k].id.get() == id).unwrap_or_else(|| { let k = self.ch.n.get(); self.ch.n.set(k + 1); k }); self.ch.q[k].id.set(id); self.ch.q[k].v.set(v) }
+        for a in self.auto.iter_mut().filter(|a| a.2) { let n = self.ch.n.get(); let k = (0..n).find(|k| self.ch.q[*k].id.get() == a.0).unwrap_or(n); if k >= 128 { break } if k == n { self.ch.n.set(n + 1) } self.ch.q[k].id.set(a.0); self.ch.q[k].v.set(a.1); a.2 = false }
         self.out.n.set(0); let ni = self.ins.len();
         for (b, bus) in self.ptrs[..ni].iter().enumerate() { for (k, p) in bus.iter().enumerate() { let d = std::slice::from_raw_parts_mut(*p, n); if b == 0 && k < 2 { d.copy_from_slice(if k == 0 { l } else { r }) } else { d.fill(0.) } } }
         let q = c.pos / 4.; self.cx.state = 1024 | 512 | 2048 | 8192 | if c.playing { 2 } else { 0 }; self.cx.sampleRate = c.sr as f64; self.cx.projectTimeSamples = self.t; self.cx.projectTimeMusic = q; self.cx.barPositionMusic = (q / 4.).floor() * 4.; self.cx.tempo = 15. * c.sr as f64 / c.sps as f64; self.cx.timeSigNumerator = 4; self.cx.timeSigDenominator = 4; self.t += n as i64;

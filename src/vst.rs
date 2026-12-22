@@ -13,7 +13,7 @@ pub fn load(r: &crate::model::PluginRef, sr: f32) -> Result<(Host, Box<PluginRt>
 #[cfg(not(windows))] pub use stub::*;
 #[cfg(not(windows))] mod stub {
     use super::*; use crate::dsp::FxCtx;
-    pub struct PluginRt; impl PluginRt { pub fn latency(&self) -> usize { 0 } pub fn process(&mut self, _l: &mut [f32], _r: &mut [f32], _e: &[PEvent], _c: &FxCtx) {} }
-    pub struct Host; impl Host { pub fn load(_p: &str, _c: &str, _state: &str, _sr: f32) -> Result<(Host, Box<PluginRt>), String> { Err("Plugins need Windows.".into()) } pub fn latency(&self) -> usize { 0 } pub fn state(&self) -> String { String::new() } pub fn open(&mut self, _title: &str) -> Result<(), String> { Ok(()) } pub fn idle(&mut self) {} pub fn is_open(&self) -> bool { false } }
+    pub struct PluginRt; impl PluginRt { pub fn set_param(&mut self, _id: u32, _v: f64) {} pub fn latency(&self) -> usize { 0 } pub fn process(&mut self, _l: &mut [f32], _r: &mut [f32], _e: &[PEvent], _c: &FxCtx) {} }
+    pub struct Host; impl Host { pub fn load(_p: &str, _c: &str, _state: &str, _sr: f32) -> Result<(Host, Box<PluginRt>), String> { Err("Plugins need Windows.".into()) } pub fn latency(&self) -> usize { 0 } pub fn state(&self) -> String { String::new() } pub fn open(&mut self, _title: &str) -> Result<(), String> { Ok(()) } pub fn idle(&mut self) {} pub fn is_open(&self) -> bool { false } pub fn params(&self) -> &[(u32, String)] { &[] } pub fn value(&self, _id: u32) -> f64 { 0.5 } pub fn show(&self, _id: u32, _v: f64) -> Option<String> { None } pub fn follow(&self, _id: u32, _v: f64) {} pub fn last_moved(&self) -> Option<u32> { None } }
     pub fn scan_file(_p: &str) -> Result<Vec<PlugInfo>, String> { Ok(vec![]) }
 }
