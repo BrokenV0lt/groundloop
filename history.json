@@ -1,5 +1,15 @@
 [
  {
+  "version": "3.4.0",
+  "date": "2026-12-22",
+  "notes": [
+   "Drag across the piano roll to select an area of notes. Click still adds a note",
+   "Right-click in the piano roll to copy, cut, paste, repeat or delete. Copied notes paste into any other sound with the same timing",
+   "Drag selected notes to other keys as a group. Chords and melodies keep their shape",
+   "Isolate sounds in the beat: press the headphones on one or more sounds to hear only those, and Hear all to go back"
+  ]
+ },
+ {
   "version": "3.3.0",
   "date": "2026-12-22",
   "notes": [

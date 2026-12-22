@@ -59,3 +59,7 @@ fn clicks(bpm: f32, beats: usize, sr: f32) -> Sample { let n = (60. / bpm * beat
     let x = d.join("Rescue"); std::fs::copy(r.file(), x.join("777.volt")).unwrap(); std::fs::write(x.join("777.lock"), "").unwrap(); std::fs::copy(r.file(), x.join("888.volt")).unwrap(); let live = std::fs::File::create(x.join("888.lock")).unwrap(); live.try_lock().unwrap();
     let (f, _) = Rescue::found().unwrap(); let q = rescued(&f).unwrap(); assert_eq!(q.project.sanitize().unwrap().name, "Almost lost"); assert!(q.path.is_some()); assert!(x.join("888.volt").exists() && !x.join("777.volt").exists()); assert!(Rescue::found().is_some(), "still offered until the user answers"); std::fs::remove_file(f).unwrap(); assert!(Rescue::found().is_none()); drop(r); assert_eq!(std::fs::read_dir(&x).unwrap().count(), 2);
 }
+#[test] fn isolating_two_sounds_silences_the_rest() {
+    let base = template("Trap"); let go2 = |f: &dyn Fn(usize, &mut Channel)| { let mut p = base.clone(); p.mixer[0].fx.clear(); for (i, c) in p.channels.iter_mut().enumerate() { f(i, c) } go(&p, &Bank::new(), false) };
+    let iso = go2(&|i, c| c.solo = i == 0 || i == 2); let rest = go2(&|i, c| c.mute = i != 0 && i != 2); let all = go2(&|_, _| ()); let n = iso.len().min(rest.len()); let e = rms(&(0..n).map(|i| iso[i] - rest[i]).collect::<Vec<_>>()); assert!(e < 1e-6 && rms(&iso) > 0.01); assert!((rms(&all) - rms(&iso)).abs() > 1e-3);
+}

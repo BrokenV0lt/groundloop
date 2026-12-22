@@ -66,7 +66,7 @@ pub fn dropdown(ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, la
 pub fn toggle(ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, label: &str, on: &mut bool) -> bool {
     let re = ui.interact(r, ui.id().with(("t", id)), Sense::click()); if re.clicked() { *on = !*on } let t = ui.ctx().animate_bool(re.id, *on); let p = ui.painter(); p.rect_filled(r, r.height() as u8 / 2, mix(P4(), th().a, t)); p.circle_filled(pos2(egui::lerp(r.left() + r.height() / 2.0..=r.right() - r.height() / 2., t), r.center().y), r.height() / 2. - 4., WHITE); if re.has_focus() { p.rect_stroke(r.expand(2.), rad_(18), Stroke::new(2., th().b), StrokeKind::Outside); } re.widget_info(|| WidgetInfo::selected(WidgetType::CheckBox, true, *on, label)); re.clicked()
 }
-fn arc(p: &Painter, c: Pos2, r: f32, a: f32, b: f32, s: Stroke) { let n = ((b - a).abs() * 9.) as usize + 2; p.line((0..=n).map(|i| { let t = a + (b - a) * i as f32 / n as f32; c + vec2(t.sin(), -t.cos()) * r }).collect(), s); }
+pub fn arc(p: &Painter, c: Pos2, r: f32, a: f32, b: f32, s: Stroke) { let n = ((b - a).abs() * 9.) as usize + 2; p.line((0..=n).map(|i| { let t = a + (b - a) * i as f32 / n as f32; c + vec2(t.sin(), -t.cos()) * r }).collect(), s); }
 pub enum KnobOut { None, Set(f32), Automate }
 /// Knob with its name below. Drag up or down, scroll, double-click to reset; Shift is fine control.
 pub fn knob(ui: &Ui, c: Pos2, rad: f32, id: impl std::hash::Hash + std::fmt::Debug, s: &Spec, v: f32, col: Color32, name: bool, auto: bool) -> KnobOut {
