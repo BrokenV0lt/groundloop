@@ -1,10 +1,10 @@
 # Builds Groundloop from this source, scans and tests it on Windows, signs it once SignPath is set up,
-# and publishes a GitHub release. Run it from the Actions tab with Publish ticked, or push a tag like v3.1.0.
-# Without Publish it only builds and tests.
+# and publishes a GitHub release. A push to main publishes only when Cargo.toml has a version that isn't out yet.
+# Run it from the Actions tab to build and test without publishing, or tick Publish there.
 name: release
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -13,8 +13,38 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: release
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.g.outputs.build }}
+      publish: ${{ steps.g.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is this a new version?
+        id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.publish }}
+        run: |
+          v="$(grep -oPm1 '^version = "\K[^"]+' Cargo.toml)"
+          tags="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')"
+          if grep -qxF "v$v" <<< "$tags"; then new=no; else new=yes; fi
+          publish=no; build=yes
+          if [ "$GITHUB_EVENT_NAME" = push ]; then publish=$new; build=$new; fi
+          if [ "$ASKED" = true ]; then
+            [ "$new" = yes ] || { echo "Version $v is already published. Raise the version first."; exit 1; }
+            publish=yes
+          fi
+          [ "$GITHUB_REF" = refs/heads/main ] || publish=no
+          echo "Version $v: new=$new build=$build publish=$publish" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "build=$build" >> "$GITHUB_OUTPUT"; echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: gate
+    if: needs.gate.outputs.build == 'yes'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -26,16 +56,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Version
         id: v
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           v="$(grep -oPm1 '^version = "\K[^"]+' Cargo.toml)"
-          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "The tag is $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+          python3 -c "import json,sys; sys.exit(json.load(open('history.json'))[0]['version'] != '$v')" || { echo "history.json has no notes for $v"; exit 1; }
           grep -q "\"FileVersion\", \"$v\"" assets/app.rc || { echo "assets/app.rc isn't $v"; exit 1; }
-          if [ "${{ inputs.publish }}" = true ]; then
-            [ "$GITHUB_REF" = refs/heads/main ] || { echo "Publish only from main"; exit 1; }
-            ! gh release view "v$v" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || { echo "Version $v is already published. Raise the version first."; exit 1; }
-          fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Tools
         run: |
@@ -115,8 +139,8 @@ jobs:
         run: ./tools/windows-test.ps1 -Setup (Get-Item dl/*.exe).FullName -Version "${{ needs.build.outputs.version }}"
 
   release:
-    needs: [build, windows]
-    if: github.ref_type == 'tag' || inputs.publish
+    needs: [gate, build, windows]
+    if: needs.gate.outputs.publish == 'yes'
     runs-on: ubuntu-24.04
     permissions:
       contents: write      # create the release
